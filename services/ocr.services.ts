@@ -21,17 +21,27 @@ export class OCRService extends Service {
   /**
    * Run OCR on the specified image URL using the default registered multimodal provider (Gemini).
    */
-  async performOCR(imageUrl: string, mimeType: string): Promise<OCRResult> {
+  async performOCR(
+    imageUrl: string,
+    mimeType: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<OCRResult> {
     if (!imageUrl) {
       throw new Error("imageUrl is required for OCR analysis.");
     }
 
     try {
+      options?.signal?.throwIfAborted?.();
+
       // 1. Fetch the default registered provider instance
       const provider = providerRegistry.getDefault();
 
       // 2. Download the image and parse as base64 binary buffer
-      const imageResponse = await axios.get(imageUrl, { responseType: "arraybuffer" });
+      const imageResponse = await axios.get(imageUrl, {
+        responseType: "arraybuffer",
+        timeout: 15000,
+        ...(options?.signal ? { signal: options.signal as any } : {}),
+      });
       const base64Image = Buffer.from(imageResponse.data).toString("base64");
 
       const prompt = `You are an advanced Optical Character Recognition (OCR) analyzer. Your goal is to analyze the provided image and extract all text content in a structured JSON layout.
@@ -74,6 +84,7 @@ Required JSON Schema:
         },
       ], {
         temperature: 0.1,
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
 
       // 4. Parse response JSON block
@@ -100,16 +111,22 @@ Required JSON Schema:
   /**
    * Processes OCR on a MediaAsset ID and updates the database records.
    */
-  async processAssetOCR(mediaId: string): Promise<OCRResult> {
+  async processAssetOCR(
+    mediaId: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<OCRResult> {
     const { MediaAsset } = require("../models");
-    
+    options?.signal?.throwIfAborted?.();
+
     const asset = await MediaAsset.findOne({ _id: mediaId, del_flag: 0 });
     if (!asset) {
       throw new Error(`Media asset ${mediaId} not found.`);
     }
 
     const imageUrl = asset.urls.thumbnail_md || asset.urls.webp || asset.urls.original;
-    const result = await this.performOCR(imageUrl, asset.mimeType);
+    const result = await this.performOCR(imageUrl, asset.mimeType, options);
+
+    options?.signal?.throwIfAborted?.();
 
     await MediaAsset.updateOne(
       { _id: mediaId },

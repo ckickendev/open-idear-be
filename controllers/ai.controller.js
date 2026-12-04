@@ -1,6 +1,7 @@
 const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
+const { formatSafeError } = require("../utils/sanitizeError");
 const { AuthMiddleware, AdminMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
 const { mediaSearchLimiter } = require("../middlewares/mediaRateLimit.middleware");
 const { buildSearchQuery } = require("../services/imageSearch/searchQueryBuilder");
@@ -231,7 +232,7 @@ class AIController extends Controller {
         if (!res.writableEnded) res.end();
         return;
       }
-      console.error("[AIController] Streaming failure encountered:", err);
+      console.error(`[AIController] Streaming failure encountered: ${formatSafeError(err)}`);
       if (!res.writableEnded) {
         try {
           res.write(`data: ${JSON.stringify({ error: err.message || "Streaming failed" })}\n\n`);
@@ -1358,7 +1359,7 @@ class AIController extends Controller {
         intelligence: result.intelligence,
       });
     } catch (error) {
-      console.error("[AIController] generateContentStudioIdeas error:", error);
+      console.error(`[AIController] generateContentStudioIdeas error: ${formatSafeError(error)}`);
       res.status(500).json({
         error: error.message || "Failed to generate content ideas",
       });
@@ -1389,7 +1390,7 @@ class AIController extends Controller {
         intelligence: inspection.intelligence,
       });
     } catch (error) {
-      console.error("[AIController] getContentStudioIntelligence error:", error);
+      console.error(`[AIController] getContentStudioIntelligence error: ${formatSafeError(error)}`);
       res.status(500).json({
         error: error.message || "Failed to analyze content intelligence",
       });
@@ -1427,7 +1428,7 @@ class AIController extends Controller {
         brief,
       });
     } catch (error) {
-      console.error("[AIController] generateContentStudioBrief error:", error);
+      console.error(`[AIController] generateContentStudioBrief error: ${formatSafeError(error)}`);
       res.status(500).json({
         error: error.message || "Failed to generate content brief",
       });
@@ -1468,7 +1469,7 @@ class AIController extends Controller {
         outline,
       });
     } catch (error) {
-      console.error("[AIController] generateContentStudioOutline error:", error);
+      console.error(`[AIController] generateContentStudioOutline error: ${formatSafeError(error)}`);
       res.status(500).json({
         error: error.message || "Failed to generate content outline",
       });

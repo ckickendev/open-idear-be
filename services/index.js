@@ -20,6 +20,7 @@ const mediaFolderService = require("./mediaFolder.services");
 const aiQueueService = require("./aiQueue.services");
 const aiAnalysisService = require("./aiAnalysis.services");
 const aiWorker = require("./aiWorker");
+const distributedLockService = require("./distributedLock.services");
 const aiSuggestionService = require("./aiSuggestion.services");
 const unifiedSearchService = require("./unifiedSearch.services");
 const aiSemanticSearchService = require("./aiSemanticSearch.services");
@@ -65,6 +66,7 @@ module.exports = {
   aiQueueService,
   aiAnalysisService,
   aiWorker,
+  distributedLockService,
   aiSuggestionService,
   unifiedSearchService,
   aiSemanticSearchService,

@@ -16,7 +16,7 @@ const aiJobSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ["queued", "processing", "completed", "failed", "cancelled"],
+      enum: ["queued", "pending", "processing", "completed", "failed", "cancelled"],
       default: "queued",
       index: true,
     },
@@ -87,6 +87,10 @@ const aiJobSchema = new Schema(
       default: null,
     },
     lockedBy: {
+      type: String,
+      default: null,
+    },
+    lockToken: {
       type: String,
       default: null,
     },

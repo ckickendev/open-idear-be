@@ -63,8 +63,13 @@ class HealthController extends Controller {
     return { ok: this._lastPingOk, pingMs: this._lastPingMs };
   };
 
-  getHealthData = async (isShuttingDown = false) => {
+  getHealthData = async (isShuttingDown = false, instanceMeta = {}) => {
     const isProd = process.env.NODE_ENV === "production";
+    const instanceRole = instanceMeta.role || process.env.INSTANCE_ROLE || "standalone";
+    const workersEnabled =
+      typeof instanceMeta.workersEnabled === "boolean"
+        ? instanceMeta.workersEnabled
+        : process.env.ENABLE_BACKGROUND_WORKERS !== "false";
     const readyState = mongoose.connection.readyState;
     const readyStateMap = {
       0: "Disconnected",
@@ -106,6 +111,10 @@ class HealthController extends Controller {
         formatted: this.formatUptime(uptimeSeconds),
       },
       environment: process.env.NODE_ENV || "development",
+      instance: {
+        role: instanceRole,
+        workersEnabled,
+      },
       database: {
         status: dbStatus,
         connected: isDbConnected && isPingOk,
@@ -419,7 +428,11 @@ class HealthController extends Controller {
 
   getHealth = asyncHandler(async (req, res) => {
     const isShuttingDown = Boolean(req?.app?.locals?.isShuttingDown);
-    const data = await this.getHealthData(isShuttingDown);
+    const instanceMeta = {
+      role: req?.app?.locals?.instanceRole,
+      workersEnabled: req?.app?.locals?.workersEnabled,
+    };
+    const data = await this.getHealthData(isShuttingDown, instanceMeta);
     const statusCode = data.status === "healthy" ? 200 : 503;
 
     // Check if request prefers HTML (e.g. browser address bar)

@@ -58,7 +58,8 @@ export class MongoAIUsageSink implements AILogSink {
       });
     } catch (err) {
       // Non-blocking: Never let analytics write errors break the primary model response
-      console.error("[MongoAIUsageSink] Failed to persist AI usage event to MongoDB:", err);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[MongoAIUsageSink] Failed to persist AI usage event to MongoDB: ${msg}`);
     }
   }
 }

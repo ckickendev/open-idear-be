@@ -1,17 +1,20 @@
 require("ts-node/register");
 const path = require("path");
 require("dotenv").config({ path: path.resolve(__dirname, ".env") });
+const { formatSafeError } = require("./utils/sanitizeError");
+const { resolveInstanceConfig } = require("./config/instanceConfig");
+const { ConsoleLogger } = require("./core");
 
 let activeAppInstance = null;
 
 // Process-level exception & rejection handlers safe for supervised production operation
 process.on("unhandledRejection", (reason) => {
-  const detail = reason instanceof Error ? reason.stack || reason.message : String(reason);
+  const detail = formatSafeError(reason, true);
   console.error(`[${new Date().toISOString()}] [ERROR] Unhandled Promise Rejection: ${detail}`);
 });
 
 process.on("uncaughtException", (error) => {
-  const detail = error instanceof Error ? error.stack || error.message : String(error);
+  const detail = formatSafeError(error, true);
   console.error(`[${new Date().toISOString()}] [FATAL] Uncaught Exception: ${detail}`);
 
   const fatalTimer = setTimeout(() => {
@@ -50,6 +53,20 @@ if (missingEnv.length > 0) {
   }
 }
 
+let instanceConfig;
+try {
+  instanceConfig = resolveInstanceConfig(process.env);
+} catch (cfgErr) {
+  console.error(
+    `[${new Date().toISOString()}] [CRITICAL] Invalid dual-backend instance configuration: ${cfgErr.message}`
+  );
+  process.exit(1);
+}
+
+ConsoleLogger.info(
+  `[Bootstrap] Instance role: ${instanceConfig.role} | Background workers: ${instanceConfig.enableBackgroundWorkers ? "ENABLED" : "DISABLED"} | NODE_ENV: ${instanceConfig.nodeEnv}`
+);
+
 if (isProduction) {
   const optionalFeatureGroups = [
     { name: "Google Gemini AI", vars: ["GEMINI_API_KEY"] },
@@ -69,7 +86,7 @@ if (isProduction) {
 }
 
 const { providerRegistry, GeminiProvider } = require("./ai");
-const geminiApiKey = (process.env.GEMINI_API_KEY || process.env["GEMINI_API_KEY "] || "").trim();
+const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
 if (geminiApiKey) {
   providerRegistry.register(new GeminiProvider(geminiApiKey));
 }
@@ -156,15 +173,24 @@ const app = new AppServer([
   new ShopOrderController(),
   new ShopAnalyticsController(),
   new SearchController(),
-]);
+], instanceConfig);
 
 activeAppInstance = app;
 
-// Start background AI metadata generation worker daemon & bind into graceful shutdown
+// Start background AI metadata generation worker daemon ONLY when explicitly enabled
 const { aiWorker } = require("./services");
-app.registerShutdownHook(() => aiWorker.stop());
+if (instanceConfig.enableBackgroundWorkers) {
+  app.registerShutdownHook((timeoutMs) => aiWorker.stop(timeoutMs));
+}
 
 app.startListening();
-aiWorker.start();
+
+if (instanceConfig.enableBackgroundWorkers) {
+  aiWorker.start();
+} else {
+  ConsoleLogger.info(
+    `[Bootstrap] Background workers disabled (INSTANCE_ROLE=${instanceConfig.role}); serving API traffic only.`
+  );
+}
 
 

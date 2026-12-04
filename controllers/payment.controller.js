@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const { paymentService } = require("../services");
 const asyncHandler = require("../utils/asyncHandler");
+const { formatSafeError } = require("../utils/sanitizeError");
 const { AuthMiddleware } = require("../middlewares/auth.middleware");
 
 class PaymentController extends Controller {
@@ -31,18 +32,35 @@ class PaymentController extends Controller {
     });
 
     /**
-     * payOS webhook endpoint — NO auth middleware.
-     * payOS sends POST requests directly to this URL when payment status changes.
-     * Must always return 2xx to acknowledge receipt.
+     * payOS webhook endpoint — NO auth middleware (authenticated via HMAC checksum).
+     * Returns:
+     *   - 200 OK for processed or already-processed idempotent deliveries (and ignored unknown orderCodes)
+     *   - 400 Bad Request for invalid signatures / malformed payloads
+     *   - 503 Service Unavailable on transient DB/server errors so payOS retries safely across failover
      */
     payosWebhook = async (req, res) => {
         try {
             const result = await paymentService.processPayosWebhook(req.body);
-            res.status(200).json({ success: true, data: result });
+            return res.status(200).json({ success: true, data: result });
         } catch (error) {
-            console.error("[payOS Webhook] Error:", error.message);
-            // Always return 200 to payOS to prevent retries for handled errors
-            res.status(200).json({ success: false, error: error.message });
+            console.error(`[payOS Webhook] Error: ${formatSafeError(error)}`);
+            const status = error?.status || error?.statusCode || 500;
+            if (status === 400) {
+                return res.status(400).json({ success: false, error: "Invalid webhook signature or payload" });
+            }
+            if (status === 404) {
+                // Unknown orderCode (e.g. non-production test order) — acknowledge to prevent infinite retries
+                return res.status(200).json({ success: false, ignored: true, error: error.message });
+            }
+            if (status < 500) {
+                return res.status(200).json({ success: false, error: error.message });
+            }
+            // Transient infrastructure / database error: signal payOS to retry delivery
+            return res.status(503).json({
+                success: false,
+                retryable: true,
+                error: "Temporary webhook processing failure",
+            });
         }
     };
 

@@ -7,7 +7,7 @@ const crypto = require("crypto");
 const express = require("express");
 const rateLimit = require("express-rate-limit");
 const { Controller } = require("../core");
-const { shopOrderService } = require("../services");
+const { shopOrderService, distributedLockService } = require("../services");
 const { AdminMiddleware } = require("../middlewares/auth.middleware");
 const asyncHandler = require("../utils/asyncHandler");
 
@@ -146,10 +146,24 @@ class ShopOrderController extends Controller {
   });
 
   /**
-   * Admin / Cron: Release expired inventory reservations.
+   * Admin / Cron: Release expired inventory reservations with distributed lock coordination.
    */
   releaseExpiredReservations = asyncHandler(async (req, res) => {
-    const result = await shopOrderService.releaseExpiredReservations();
+    const lockRun = await distributedLockService.withExclusiveLock(
+      "cron:shop_release_expired",
+      60000,
+      () => shopOrderService.releaseExpiredReservations()
+    );
+
+    if (!lockRun.executed) {
+      return res.status(200).json({
+        status: "skipped",
+        message: "Expired reservation cleanup is already running on another active backend instance",
+        data: { count: 0, skipped: true, reason: lockRun.reason },
+      });
+    }
+
+    const result = lockRun.result;
     res.json({
       status: "success",
       message: `Released ${result.count} expired inventory reservations`,

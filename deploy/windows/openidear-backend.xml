@@ -1,7 +1,8 @@
+<!-- Target Service Wrapper: WinSW v2.12.0 Stable (WinSW-x64.exe renamed to openidear-backend.exe) -->
 <service>
   <id>openidear-backend</id>
   <name>OpenIdear Backend API</name>
-  <description>OpenIdear Node.js Express Backend and AI Worker (Port 5001)</description>
+  <description>OpenIdear Node.js Express Backend and AI Worker (127.0.0.1:5001)</description>
 
   <!-- Invoke node.exe directly so WinSW Ctrl+C (SIGINT) reaches Node.js without cmd.exe/npm shims -->
   <executable>C:\Program Files\nodejs\node.exe</executable>
@@ -10,14 +11,17 @@
 
   <!-- Production runtime flags; secrets remain in NTFS-restricted .env inside workingdirectory -->
   <env name="NODE_ENV" value="production" />
+  <env name="INSTANCE_ROLE" value="primary" />
+  <env name="ENABLE_BACKGROUND_WORKERS" value="true" />
+  <env name="HOST" value="127.0.0.1" />
   <env name="PORT" value="5001" />
   <env name="LOG_DIR" value="C:\HomeServer\applications\openidear\logs" />
   <env name="NO_COLOR" value="1" />
 
-  <!-- Boot & Graceful Shutdown -->
+  <!-- Boot & Graceful Shutdown (25s > Node 20s forceTimeout > 12s parallel worker/HTTP drain) -->
   <startmode>Automatic</startmode>
   <delayedAutoStart>true</delayedAutoStart>
-  <stoptimeout>20 sec</stoptimeout>
+  <stoptimeout>25 sec</stoptimeout>
 
   <!-- Tiered Crash Recovery Policy -->
   <onfailure action="restart" delay="5 sec" />

@@ -1,17 +1,6 @@
 // =============================================================================
 //  PRODUCTION READINESS REGRESSION SUITE
 //  tests/productionReadiness.test.js
-//
-//  Verifies:
-//  1. Liveness (/ping, /health/live) stays 200 when MongoDB is disconnected.
-//  2. Readiness (/health, /api/health, /health/ready) returns 503 on DB disconnect,
-//     503 on DB ping failure, 503 during graceful shutdown drain, and 200 when ready.
-//  3. Production mode redacts OS/PID/memory/DB-name metadata and renders HTML safely.
-//  4. AuthMiddleware & AdminMiddleware reject tokens if SECRET_KEY is unset (no hardcoded fallback).
-//  5. AIWorker.stop() awaits in-flight job completion before resolving.
-//  6. TelemetryLogger strips raw error objects and redacts ?key= secrets.
-//  7. GET /ai/v1/telemetry enforces AdminMiddleware (403 for standard non-admin user).
-//  8. index.js fails fast with exit code 1 in NODE_ENV=production when mandatory env vars are missing.
 // =============================================================================
 
 require("ts-node/register");
@@ -31,10 +20,18 @@ if (!process.env.SECRET_KEY) {
 
 const HealthController = require("../controllers/health.controller");
 const AIController = require("../controllers/ai.controller");
-const { AuthMiddleware, AdminMiddleware } = require("../middlewares/auth.middleware");
+const AppServer = require("../functions/appServer");
+const {
+  AuthMiddleware,
+  AdminMiddleware,
+  OptionalAuthMiddleware,
+} = require("../middlewares/auth.middleware");
 const aiWorker = require("../services/aiWorker");
+const aiQueueService = require("../services/aiQueue.services");
+const aiAnalysisService = require("../services/aiAnalysis.services");
+const { formatSafeError, sanitizeError } = require("../utils/sanitizeError");
 const { TelemetryLogger, FileAILogSink } = require("../ai/telemetry/logger");
-const { User } = require("../models");
+const { User, MediaAsset } = require("../models");
 
 async function httpGet(url, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -85,11 +82,15 @@ async function run() {
   const port = server.address().port;
   const base = `http://127.0.0.1:${port}`;
 
-  const origReadyStateDesc = Object.getOwnPropertyDescriptor(mongoose.connection, "readyState") ||
+  const origReadyStateDesc =
+    Object.getOwnPropertyDescriptor(mongoose.connection, "readyState") ||
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(mongoose.connection), "readyState");
   const origDb = mongoose.connection.db;
   const origNodeEnv = process.env.NODE_ENV;
   const origSecret = process.env.SECRET_KEY;
+  const origHost = process.env.HOST;
+  const origPort = process.env.PORT;
+  const origCors = process.env.CORS_ALLOW_ORIGINS;
   const origFindOne = User.findOne;
 
   function mockDbState(state, pingImpl) {
@@ -160,8 +161,8 @@ async function run() {
       app.locals.isShuttingDown = false;
     });
 
-    // 5. Missing SECRET_KEY never falls back to hardcoded "SECRET_KEY"
-    await test("AuthMiddleware & AdminMiddleware reject tokens forged with literal 'SECRET_KEY' when env is unset", async () => {
+    // 5. Missing SECRET_KEY never falls back to hardcoded "SECRET_KEY" anywhere (including OptionalAuthMiddleware)
+    await test("AuthMiddleware, AdminMiddleware, and OptionalAuthMiddleware reject literal 'SECRET_KEY' when env is unset", async () => {
       delete process.env.SECRET_KEY;
       const forged = jwt.sign({ email: "admin@test.com" }, "SECRET_KEY");
       const req = { headers: { authorization: `Bearer ${forged}` } };
@@ -181,6 +182,13 @@ async function run() {
       await AdminMiddleware(req, mockRes, () => { nextCalled = true; });
       assert.strictEqual(nextCalled, false, "AdminMiddleware must reject when SECRET_KEY is unset");
       assert(statusSent >= 400);
+
+      User.findOne = () => ({
+        select: async () => ({ _id: "spoofed_user_id", email: "admin@test.com", role: 1, activate: true }),
+      });
+      const optReq = { headers: { authorization: `Bearer ${forged}` } };
+      await OptionalAuthMiddleware(optReq, mockRes, () => {});
+      assert.strictEqual(optReq.userInfo, undefined, "OptionalAuthMiddleware must never authenticate with fallback 'SECRET_KEY'");
 
       process.env.SECRET_KEY = origSecret;
     });
@@ -204,42 +212,98 @@ async function run() {
       assert.strictEqual(res.statusCode, 403);
     });
 
-    // 7. AIWorker.stop() awaits in-flight job completion
-    await test("AIWorker.stop() waits for activeJobPromise before resolving", async () => {
-      let finished = false;
-      aiWorker.running = true;
-      aiWorker.activeJobPromise = new Promise((resolve) => {
-        setTimeout(() => {
-          finished = true;
-          resolve();
-        }, 80);
-      });
+    // 7. AIWorker.stop() aborts active signal and prevents post-stop MongoDB writes
+    await test("AIWorker.stop() aborts active job signal and prevents post-shutdown DB writes", async () => {
+      mockDbState(1, async () => ({ ok: 1 }));
+      const origUpdate = MediaAsset.updateOne;
+      const origFind = MediaAsset.findOne;
+      const origAnalyze = aiAnalysisService.analyzeImage;
+      const origComplete = aiQueueService.completeJob;
+      const origFail = aiQueueService.failJob;
 
-      await aiWorker.stop(1000);
-      assert.strictEqual(finished, true, "stop() must await in-flight job completion");
-      assert.strictEqual(aiWorker.running, false);
-      aiWorker.activeJobPromise = null;
+      let completeCalled = false;
+      let failCalled = false;
+      let signalAborted = false;
+
+      try {
+        MediaAsset.updateOne = async () => ({ acknowledged: true });
+        MediaAsset.findOne = async () => ({
+          _id: "asset_1",
+          mimeType: "image/png",
+          urls: { original: "https://example.com/test.png" },
+        });
+        aiAnalysisService.analyzeImage = (_url, _mime, opts) =>
+          new Promise((_resolve, reject) => {
+            opts.signal.addEventListener("abort", () => {
+              signalAborted = true;
+              const abortErr = new Error("Aborted");
+              abortErr.name = "AbortError";
+              reject(abortErr);
+            });
+          });
+        aiQueueService.completeJob = async () => { completeCalled = true; };
+        aiQueueService.failJob = async () => { failCalled = true; };
+
+        aiWorker.running = true;
+        aiWorker.activeAbortController = new AbortController();
+        aiWorker.activeJobPromise = aiWorker._processJob(
+          { _id: "job_1", mediaAssetId: "asset_1", forceOverwrite: false },
+          aiWorker.activeAbortController.signal
+        );
+
+        await new Promise((r) => setTimeout(r, 20));
+        await aiWorker.stop(1000);
+
+        assert.strictEqual(signalAborted, true, "Active job signal must be aborted on stop()");
+        assert.strictEqual(completeCalled, false, "completeJob must not run after stop()");
+        assert.strictEqual(failCalled, false, "failJob must not run after stop()");
+      } finally {
+        MediaAsset.updateOne = origUpdate;
+        MediaAsset.findOne = origFind;
+        aiAnalysisService.analyzeImage = origAnalyze;
+        aiQueueService.completeJob = origComplete;
+        aiQueueService.failJob = origFail;
+        aiWorker.activeJobPromise = null;
+        aiWorker.activeAbortController = null;
+      }
     });
 
-    // 8. TelemetryLogger strips raw error and redacts ?key= secrets + rotates
-    await test("TelemetryLogger redacts ?key= secrets, omits raw error, and rotates ai.log", async () => {
+    // 8. Error & Telemetry sanitization redacts URIs, Bearer tokens, API key headers, and query params
+    await test("sanitizeError and TelemetryLogger redact MongoDB URIs, Bearer tokens, API keys, and omit raw Axios configs", async () => {
+      const axiosLikeErr = new Error(
+        "Connect failed mongodb+srv://admin:SuperSecretPass@cluster0.mongodb.net/test and Bearer eyJhbGciOiJIUzI1NiJ9.secret and x-goog-api-key: AIzaSecret999"
+      );
+      axiosLikeErr.code = "ECONNABORTED";
+      axiosLikeErr.response = { status: 401 };
+      axiosLikeErr.config = {
+        headers: {
+          "x-goog-api-key": "AIzaSecret999",
+          AccessKey: "BunnySecretKey888",
+          Authorization: "Bearer RawHeaderToken777",
+        },
+      };
+
+      const formatted = formatSafeError(axiosLikeErr, true);
+      assert(!formatted.includes("SuperSecretPass"), "MongoDB password must be redacted");
+      assert(!formatted.includes("AIzaSecret999"), "Gemini key must be redacted");
+      assert(!formatted.includes("BunnySecretKey888"), "Raw Axios config headers must not be inspected");
+      assert(!formatted.includes("RawHeaderToken777"), "Raw Authorization header must not be inspected");
+
+      const safeObj = sanitizeError(axiosLikeErr);
+      assert.strictEqual(safeObj.config, undefined);
+
       const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openidear-log-test-"));
       const logFile = path.join(tmpDir, "ai.log");
-      const sink = new FileAILogSink(logFile, 200); // tiny 200B threshold to test rotation
+      const sink = new FileAILogSink(logFile, 200);
       const logger = new TelemetryLogger().register(sink);
-
-      const leakedErr = new Error("Request failed https://generativelanguage.googleapis.com/v1beta/models/x?key=SUPER_SECRET_123&alt=json");
-      leakedErr.config = { headers: { Authorization: "Bearer SECRET" } };
 
       await logger.log({
         providerId: "gemini",
         model: "gemini-2.5-flash",
         prompt: { messages: [{ role: "user", content: "hello" }] },
         durationMs: 12,
-        error: leakedErr,
+        error: new Error("Failed https://generativelanguage.googleapis.com/v1beta/x?key=SECRET_QUERY_KEY"),
       });
-
-      // Trigger rotation with second entry
       await logger.log({
         providerId: "gemini",
         model: "gemini-2.5-flash",
@@ -248,19 +312,85 @@ async function run() {
       });
 
       const rotatedContent = await fs.readFile(`${logFile}.1`, "utf-8");
-      assert(!rotatedContent.includes("SUPER_SECRET_123"), "API key query param must be redacted");
-      assert(rotatedContent.includes("[REDACTED]"), "Redaction marker must appear");
+      assert(!rotatedContent.includes("SECRET_QUERY_KEY"), "Query API key must be redacted");
       const parsed = JSON.parse(rotatedContent.trim());
-      assert.strictEqual(parsed.error.raw, undefined, "raw error object must not be serialized");
+      assert.strictEqual(parsed.error.raw, undefined, "raw error must not be serialized");
 
       await fs.rm(tmpDir, { recursive: true, force: true });
     });
 
-    // 9. Fail-fast startup check in NODE_ENV=production when mandatory vars missing
+    // 9. AppServer MongoDB fatal credential/URI detection vs transient network errors
+    await test("AppServer.isFatalMongoConfigError distinguishes auth/URI errors from transient network errors", () => {
+      assert.strictEqual(
+        AppServer.isFatalMongoConfigError({ name: "MongoParseError", message: "Invalid scheme" }),
+        true
+      );
+      assert.strictEqual(
+        AppServer.isFatalMongoConfigError({ name: "MongoServerError", code: 8000, message: "bad auth : authentication failed" }),
+        true
+      );
+      assert.strictEqual(
+        AppServer.isFatalMongoConfigError({ name: "MongoServerError", code: 18, codeName: "AuthenticationFailed", message: "Auth failed" }),
+        true
+      );
+      assert.strictEqual(
+        AppServer.isFatalMongoConfigError({ name: "MongoServerSelectionError", message: "getaddrinfo ENOTFOUND cluster0.mongodb.net" }),
+        false
+      );
+      assert.strictEqual(
+        AppServer.isFatalMongoConfigError({ name: "MongoNetworkTimeoutError", message: "connection timed out" }),
+        false
+      );
+    });
+
+    // 10. Production network binding defaults strictly to 127.0.0.1
+    await test("AppServer binds exclusively to 127.0.0.1 in NODE_ENV=production when HOST is unset", async () => {
+      process.env.NODE_ENV = "production";
+      delete process.env.HOST;
+      process.env.PORT = "0";
+      process.env.CORS_ALLOW_ORIGINS = "https://openidear.xyz";
+      mockDbState(1, async () => ({ ok: 1 }));
+
+      const origLoadDb = AppServer.prototype.loadDatabase;
+      const testApp = Object.create(AppServer.prototype);
+      testApp._app = express();
+      testApp._port = 0;
+      testApp._shutdownHooks = [];
+      testApp.shutdown = () => {};
+
+      const boundServer = testApp.startListening();
+      await new Promise((resolve) => {
+        if (boundServer.listening) return resolve();
+        boundServer.once("listening", resolve);
+      });
+
+      const addr = boundServer.address();
+      assert.strictEqual(addr.address, "127.0.0.1", "Production server must bind strictly to 127.0.0.1");
+      await new Promise((resolve) => boundServer.close(resolve));
+      AppServer.prototype.loadDatabase = origLoadDb;
+    });
+
+    // 11. package-lock.json consistency & WinSW XML configuration invariants
+    await test("package-lock.json marks ts-node & typescript as prod dependencies and WinSW XML binds 127.0.0.1", async () => {
+      const rootDir = path.resolve(__dirname, "..");
+      const lockRaw = await fs.readFile(path.join(rootDir, "package-lock.json"), "utf-8");
+      const lock = JSON.parse(lockRaw);
+      const rootPkg = lock.packages[""];
+
+      assert(rootPkg.dependencies["ts-node"], "package-lock root dependencies must include ts-node");
+      assert(rootPkg.dependencies["typescript"], "package-lock root dependencies must include typescript");
+      assert(!rootPkg.devDependencies?.["ts-node"], "package-lock root devDependencies must not include ts-node");
+      assert.strictEqual(lock.packages["node_modules/ts-node"].dev, undefined, "ts-node must not have dev:true");
+      assert.strictEqual(lock.packages["node_modules/typescript"].dev, undefined, "typescript must not have dev:true");
+
+      const xmlRaw = await fs.readFile(path.join(rootDir, "deploy/windows/openidear-backend.xml"), "utf-8");
+      assert(xmlRaw.includes('<env name="HOST" value="127.0.0.1" />'), "WinSW XML must set HOST=127.0.0.1");
+      assert(xmlRaw.includes("<stoptimeout>25 sec</stoptimeout>"), "WinSW XML must set 25 sec stoptimeout");
+    });
+
+    // 12. Fail-fast startup check in NODE_ENV=production when mandatory vars missing
     await test("index.js fails fast with exit code 1 in production when mandatory env vars are missing", () => {
       const checkScript = `
-        const fs = require("fs");
-        // Prevent dotenv from reading local .env by pointing to an empty temp dir or pre-setting NODE_ENV=production with empty vars
         require("dotenv").config = () => ({ parsed: {} });
         require(${JSON.stringify(path.resolve(__dirname, "../index.js"))});
       `;
@@ -283,8 +413,11 @@ async function run() {
       );
     });
   } finally {
-    process.env.NODE_ENV = origNodeEnv;
-    process.env.SECRET_KEY = origSecret;
+    if (origNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = origNodeEnv;
+    if (origSecret === undefined) delete process.env.SECRET_KEY; else process.env.SECRET_KEY = origSecret;
+    if (origHost === undefined) delete process.env.HOST; else process.env.HOST = origHost;
+    if (origPort === undefined) delete process.env.PORT; else process.env.PORT = origPort;
+    if (origCors === undefined) delete process.env.CORS_ALLOW_ORIGINS; else process.env.CORS_ALLOW_ORIGINS = origCors;
     User.findOne = origFindOne;
     if (origReadyStateDesc) {
       Object.defineProperty(mongoose.connection, "readyState", origReadyStateDesc);

@@ -100,7 +100,7 @@ async function OptionalAuthMiddleware(req, res, next) {
     const tokenClient = _extractToken(req);
     if (!tokenClient) return next();
 
-    const validToken = jwt.verify(tokenClient, process.env.SECRET_KEY || "SECRET_KEY", {
+    const validToken = jwt.verify(tokenClient, _getJwtSecret(), {
       algorithms: ["HS256"],
     });
     const checkingUser = await User.findOne({ email: validToken.email }).select('_id role email username activate');

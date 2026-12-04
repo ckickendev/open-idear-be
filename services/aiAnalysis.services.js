@@ -5,12 +5,12 @@ class AIAnalysisService extends Service {
   /**
    * Retrieves image analysis using the swappable AIVisionService.
    */
-  async analyzeImage(imageUrl, mimeType) {
+  async analyzeImage(imageUrl, mimeType, options = {}) {
     if (!imageUrl) {
       throw new Error("Cannot analyze image: imageUrl is required.");
     }
 
-    const result = await aiVisionService.analyze(imageUrl);
+    const result = await aiVisionService.analyze(imageUrl, options);
 
     return {
       altText: result.alt,

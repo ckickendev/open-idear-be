@@ -149,7 +149,11 @@ export class TelemetryLogger {
     if (!error) return undefined;
     const errObj = error as any;
     const redact = (val: string) =>
-      val.replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
+      val
+        .replace(/(mongodb(?:\+srv)?:\/\/)([^@\s/]+)@/gi, "$1[REDACTED]@")
+        .replace(/([?&](?:key|api_key|apikey|token|access_token|secret|password)=)[^&\s"']+/gi, "$1[REDACTED]")
+        .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
+        .replace(/((?:x-goog-api-key|AccessKey|Authorization)["']?\s*[:=]\s*["']?)[^"',\s}\]]+/gi, "$1[REDACTED]");
 
     const message = redact(String(errObj.message || error || "Unknown error"));
     const redactedStack =
@@ -164,14 +168,15 @@ export class TelemetryLogger {
 
   /**
    * Forwards a log entry to all registered sinks concurrently.
-   * Failures in individual sinks are caught and logged to stderr.
+   * Failures in individual sinks are caught and logged to stderr without dumping raw objects.
    */
   private async forwardToSinks(entry: AILogEntry): Promise<void> {
     const promises = Array.from(this.sinks.values()).map(async (sink) => {
       try {
         await sink.log(entry);
       } catch (err) {
-        console.error(`[TelemetryLogger] Sink "${sink.name}" failed:`, err);
+        const safe = this.serializeError(err);
+        console.error(`[TelemetryLogger] Sink "${sink.name}" failed: ${safe?.message || "Unknown error"}`);
       }
     });
     await Promise.all(promises);
@@ -228,7 +233,8 @@ export class TelemetryLogger {
       await this.log(logPayload as TelemetryLogParams);
     } catch (err) {
       // Telemetry must never crash the caller
-      console.error("[TelemetryLogger] logRequest adapter error:", err);
+      const safe = this.serializeError(err);
+      console.error(`[TelemetryLogger] logRequest adapter error: ${safe?.message || "Unknown error"}`);
     }
   }
 }
