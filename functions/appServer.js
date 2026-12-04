@@ -174,6 +174,7 @@ class AppServer {
     // Global error handler
 
     this._app.use((err, req, res, next) => {
+<<<<<<< HEAD
       const safeMessage = redactSensitiveText(err?.message || "Internal Server Error");
       ConsoleLogger.error(`Error: ${safeMessage}`);
       const status =
@@ -186,6 +187,10 @@ class AppServer {
       if (typeof err?.retryAfterSeconds === "number" && err.retryAfterSeconds > 0) {
         res.setHeader("Retry-After", String(err.retryAfterSeconds));
       }
+=======
+      ConsoleLogger.error(`Error: ${redactSensitiveText(err.message || "Internal Server Error")}`);
+      const status = err.status || 500;
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
       res.status(status).json({
         error: clientMessage,
         status,

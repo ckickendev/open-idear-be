@@ -45,7 +45,11 @@ export class OCRService extends Service {
     mimeType: string,
     options?: { signal?: AbortSignal }
   ): Promise<OCRResult> {
+<<<<<<< HEAD
     if (!imageUrl || typeof imageUrl !== "string" || !imageUrl.trim()) {
+=======
+    if (!imageUrl) {
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
       throw new Error("imageUrl is required for OCR analysis.");
     }
 
@@ -61,11 +65,16 @@ export class OCRService extends Service {
       const provider = providerRegistry.getDefault();
 
       // 2. Download the image and parse as base64 binary buffer
+<<<<<<< HEAD
       const imageResponse = await axios.get(imageUrl.trim(), {
+=======
+      const imageResponse = await axios.get(imageUrl, {
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
         responseType: "arraybuffer",
         timeout: 15000,
         ...(options?.signal ? { signal: options.signal as any } : {}),
       });
+<<<<<<< HEAD
 
       const rawBuffer = imageResponse?.data ? Buffer.from(imageResponse.data) : Buffer.alloc(0);
       if (rawBuffer.byteLength === 0) {
@@ -79,6 +88,9 @@ export class OCRService extends Service {
       }
 
       const base64Image = rawBuffer.toString("base64");
+=======
+      const base64Image = Buffer.from(imageResponse.data).toString("base64");
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
 
       const prompt = `You are an advanced Optical Character Recognition (OCR) analyzer. Your goal is to analyze the provided image and extract all text content in a structured JSON layout.
 
@@ -119,6 +131,7 @@ Required JSON Schema:
                   },
                 ],
               },
+<<<<<<< HEAD
             ],
             {
               temperature: 0.1,
@@ -139,6 +152,15 @@ Required JSON Schema:
           },
         }
       );
+=======
+            },
+          ] as any,
+        },
+      ], {
+        temperature: 0.1,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
 
       // 4. Parse response JSON block
       const cleanedText = response.text.replace(/```json/g, "").replace(/```/g, "").trim();

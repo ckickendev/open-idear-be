@@ -117,6 +117,7 @@ class HealthController extends Controller {
       ai: {
         configured: isAiConfigured,
         providers: registeredAiProviders,
+<<<<<<< HEAD
       },
       instance: {
         role: instanceRole,
@@ -142,21 +143,47 @@ class HealthController extends Controller {
           heapUsed: this.formatBytes(mem.heapUsed),
           heapTotal: this.formatBytes(mem.heapTotal),
           rss: this.formatBytes(mem.rss),
+=======
+        instance: {
+          role: instanceRole,
+          workersEnabled,
+        },
+        database: {
+          status: dbStatus,
+          connected: isDbConnected && isPingOk,
+          readyState,
+          ...(isProd ? {} : { name: mongoose.connection.name || null }),
+          pingMs: dbPingMs,
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
         },
       };
-    }
+
+      if(!isProd) {
+        const mem = process.memoryUsage();
+        payload.system = {
+          nodeVersion: process.version,
+          platform: process.platform,
+          arch: process.arch,
+          pid: process.pid,
+          memory: {
+            heapUsed: this.formatBytes(mem.heapUsed),
+            heapTotal: this.formatBytes(mem.heapTotal),
+            rss: this.formatBytes(mem.rss),
+          },
+        };
+      }
 
     return payload;
-  };
+    };
 
-  renderHtmlDashboard = (data) => {
-    const isHealthy = data.status === "healthy";
-    const statusColor = isHealthy ? "#10B981" : "#F59E0B";
-    const statusGlow = isHealthy
-      ? "rgba(16, 185, 129, 0.35)"
-      : "rgba(245, 158, 11, 0.35)";
+    renderHtmlDashboard = (data) => {
+      const isHealthy = data.status === "healthy";
+      const statusColor = isHealthy ? "#10B981" : "#F59E0B";
+      const statusGlow = isHealthy
+        ? "rgba(16, 185, 129, 0.35)"
+        : "rgba(245, 158, 11, 0.35)";
 
-    return `<!DOCTYPE html>
+      return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -442,8 +469,9 @@ class HealthController extends Controller {
   </script>
 </body>
 </html>`;
-  };
+    };
 
+<<<<<<< HEAD
   getHealth = asyncHandler(async (req, res) => {
     const isShuttingDown = Boolean(req?.app?.locals?.isShuttingDown);
     const instanceMeta = {
@@ -452,48 +480,58 @@ class HealthController extends Controller {
     };
     const data = await this.getHealthData(isShuttingDown, instanceMeta);
     const statusCode = data.status === "healthy" ? 200 : 503;
+=======
+    getHealth = asyncHandler(async (req, res) => {
+      const isShuttingDown = Boolean(req?.app?.locals?.isShuttingDown);
+      const instanceMeta = {
+        role: req?.app?.locals?.instanceRole,
+        workersEnabled: req?.app?.locals?.workersEnabled,
+      };
+      const data = await this.getHealthData(isShuttingDown, instanceMeta);
+      const statusCode = data.status === "healthy" ? 200 : 503;
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
 
-    // Check if request prefers HTML (e.g. browser address bar)
-    const acceptsHtml =
-      req.headers.accept && req.headers.accept.includes("text/html");
-    const wantsJson =
-      req.query.format === "json" ||
-      (req.headers.accept &&
-        req.headers.accept.includes("application/json") &&
-        !acceptsHtml);
+      // Check if request prefers HTML (e.g. browser address bar)
+      const acceptsHtml =
+        req.headers.accept && req.headers.accept.includes("text/html");
+      const wantsJson =
+        req.query.format === "json" ||
+        (req.headers.accept &&
+          req.headers.accept.includes("application/json") &&
+          !acceptsHtml);
 
-    if (acceptsHtml && !wantsJson) {
-      res.setHeader(
-        "Content-Security-Policy",
-        "default-src 'self' 'unsafe-inline' data:;"
-      );
-      return res.status(statusCode).send(this.renderHtmlDashboard(data));
-    }
+      if (acceptsHtml && !wantsJson) {
+        res.setHeader(
+          "Content-Security-Policy",
+          "default-src 'self' 'unsafe-inline' data:;"
+        );
+        return res.status(statusCode).send(this.renderHtmlDashboard(data));
+      }
 
-    return res.status(statusCode).json(data);
-  });
-
-  getPing = (req, res) => {
-    res.setHeader("Content-Type", "application/json");
-    res.status(200).json({
-      status: "alive",
-      message: "pong",
-      timestamp: new Date().toISOString(),
-      uptime: Math.floor(process.uptime()),
+      return res.status(statusCode).json(data);
     });
-  };
 
-  initController = () => {
-    // Readiness check routes (verifies DB connectivity & non-draining state)
-    this._router.get("/", this.getHealth);
-    this._router.get("/health", this.getHealth);
-    this._router.get("/api/health", this.getHealth);
-    this._router.get("/health/ready", this.getHealth);
+    getPing = (req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.status(200).json({
+        status: "alive",
+        message: "pong",
+        timestamp: new Date().toISOString(),
+        uptime: Math.floor(process.uptime()),
+      });
+    };
 
-    // Liveness check routes (zero-DB lightweight process responsiveness probe)
-    this._router.get("/ping", this.getPing);
-    this._router.get("/health/live", this.getPing);
-  };
-}
+    initController = () => {
+      // Readiness check routes (verifies DB connectivity & non-draining state)
+      this._router.get("/", this.getHealth);
+      this._router.get("/health", this.getHealth);
+      this._router.get("/api/health", this.getHealth);
+      this._router.get("/health/ready", this.getHealth);
+
+      // Liveness check routes (zero-DB lightweight process responsiveness probe)
+      this._router.get("/ping", this.getPing);
+      this._router.get("/health/live", this.getPing);
+    };
+  }
 
 module.exports = HealthController;

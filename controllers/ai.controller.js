@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
 const { formatSafeError } = require("../utils/sanitizeError");
+<<<<<<< HEAD
 const { AuthMiddleware, AdminMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
 const {
   AI_INPUT_LIMITS,
@@ -14,6 +15,9 @@ const {
   verifyPostOwnership,
   getSafeErrorMessage,
 } = require("../utils/aiInputValidation");
+=======
+const { AuthMiddleware, AdminMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
 const { mediaSearchLimiter } = require("../middlewares/mediaRateLimit.middleware");
 const {
   aiTextLimiter,
@@ -297,6 +301,7 @@ class AIController extends Controller {
         return;
       }
       console.error(`[AIController] Streaming failure encountered: ${formatSafeError(err)}`);
+<<<<<<< HEAD
 
       // If SSE headers have NOT been sent yet, return a proper HTTP status (e.g., 429 ConcurrencyLimitError)
       if (!res.headersSent) {
@@ -312,6 +317,8 @@ class AIController extends Controller {
         });
       }
 
+=======
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
       if (!res.writableEnded) {
         try {
           res.write(`data: ${JSON.stringify({ error: getSafeErrorMessage(err, "Streaming failed") })}\n\n`);
@@ -1621,6 +1628,7 @@ class AIController extends Controller {
       });
     } catch (error) {
       console.error(`[AIController] generateContentStudioIdeas error: ${formatSafeError(error)}`);
+<<<<<<< HEAD
       const rawResumeStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
       const status = typeof rawResumeStatus === "number" && rawResumeStatus >= 400 && rawResumeStatus < 600 ? rawResumeStatus : 500;
       if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
@@ -1630,6 +1638,10 @@ class AIController extends Controller {
         ...(error?.code ? { code: error.code } : {}),
         error: getSafeErrorMessage(error, "Failed to generate content ideas"),
         ...(typeof error?.retryAfterSeconds === "number" ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+=======
+      res.status(500).json({
+        error: error.message || "Failed to generate content ideas",
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
       });
     }
   });
@@ -1712,6 +1724,7 @@ class AIController extends Controller {
       });
     } catch (error) {
       console.error(`[AIController] generateContentStudioBrief error: ${formatSafeError(error)}`);
+<<<<<<< HEAD
       const rawResumeStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
       const status = typeof rawResumeStatus === "number" && rawResumeStatus >= 400 && rawResumeStatus < 600 ? rawResumeStatus : 500;
       if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
@@ -1721,6 +1734,10 @@ class AIController extends Controller {
         ...(error?.code ? { code: error.code } : {}),
         error: getSafeErrorMessage(error, "Failed to generate content brief"),
         ...(typeof error?.retryAfterSeconds === "number" ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+=======
+      res.status(500).json({
+        error: error.message || "Failed to generate content brief",
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
       });
     }
   });
@@ -1777,6 +1794,7 @@ class AIController extends Controller {
       });
     } catch (error) {
       console.error(`[AIController] generateContentStudioOutline error: ${formatSafeError(error)}`);
+<<<<<<< HEAD
       const rawResumeStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
       const status = typeof rawResumeStatus === "number" && rawResumeStatus >= 400 && rawResumeStatus < 600 ? rawResumeStatus : 500;
       if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
@@ -2078,6 +2096,10 @@ class AIController extends Controller {
       return res.status(status).json({
         ...(error?.code ? { code: error.code } : {}),
         error: getSafeErrorMessage(error, "Unable to cancel workflow job"),
+=======
+      res.status(500).json({
+        error: error.message || "Failed to generate content outline",
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
       });
     }
   });

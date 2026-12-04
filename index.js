@@ -85,6 +85,7 @@ if (isProduction) {
   }
 }
 
+<<<<<<< HEAD
 // Single canonical AI provider bootstrap (idempotent, zero duplicate registration)
 const { providerRegistry, registerDefaultProvidersFromEnv } = require("./ai");
 try {
@@ -104,6 +105,12 @@ try {
   console.error(
     `[AI CRITICAL] Provider initialization failed at startup: ${formatSafeError(aiInitErr)}`
   );
+=======
+const { providerRegistry, GeminiProvider } = require("./ai");
+const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
+if (geminiApiKey) {
+  providerRegistry.register(new GeminiProvider(geminiApiKey));
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
 }
 
 const {
@@ -149,6 +156,7 @@ const {
 
 const AppServer = require("./functions/appServer");
 
+<<<<<<< HEAD
 const app = new AppServer(
   [
     new HealthController(),
@@ -192,6 +200,48 @@ const app = new AppServer(
   ],
   instanceConfig
 );
+=======
+const app = new AppServer([
+  new HealthController(),
+  new UserController(),
+  new CategoryController(),
+  new CommentController(),
+  new LikeController(),
+  new PostController(),
+  new MediaController(),
+  new NotificationController(),
+  new SeriesController(),
+  new SubController(),
+  new TagController(),
+  new AuthController(),
+  new CourseController(),
+  new TopicController(),
+  new CartController(),
+  new PaymentController(),
+  new EnrollmentController(),
+  new SupportTicketController(),
+  new ContributionController(),
+  new MediaAssetController(),
+  new AIController(),
+  new AssetController(),
+  new EditorController(),
+  new PublishingController(),
+  new GrowthController(),
+  new CourseCategoryController(),
+  new SmartPublishController(),
+  new CourseIntelligenceController(),
+  new MasteryController(),
+  new AIUsageController(),
+  new ArticleController(),
+  new ReadingProgressController(),
+  new CollectionController(),
+  new ShopCategoryController(),
+  new ShopProductController(),
+  new ShopOrderController(),
+  new ShopAnalyticsController(),
+  new SearchController(),
+], instanceConfig);
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
 
 activeAppInstance = app;
 
@@ -202,6 +252,18 @@ if (instanceConfig.enableBackgroundWorkers) {
 }
 
 app.startListening();
+<<<<<<< HEAD
+=======
+
+if (instanceConfig.enableBackgroundWorkers) {
+  aiWorker.start();
+} else {
+  ConsoleLogger.info(
+    `[Bootstrap] Background workers disabled (INSTANCE_ROLE=${instanceConfig.role}); serving API traffic only.`
+  );
+}
+
+>>>>>>> c1b57c2 (feat: implement dual-backend primary/backup architecture and production hardening)
 
 if (instanceConfig.enableBackgroundWorkers) {
   aiWorker.start();
