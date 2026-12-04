@@ -51,9 +51,14 @@ export class ConsoleAILogSink implements AILogSink {
 export class FileAILogSink implements AILogSink {
   readonly name = "file";
   private readonly filePath: string;
+  private readonly maxBytes: number;
 
-  constructor(filePath?: string) {
-    this.filePath = filePath || path.resolve(process.cwd(), "logs/ai.log");
+  constructor(filePath?: string, maxBytes: number = 10 * 1024 * 1024) {
+    const defaultDir = process.env.LOG_DIR
+      ? path.resolve(process.env.LOG_DIR)
+      : path.resolve(__dirname, "../../logs");
+    this.filePath = filePath || path.join(defaultDir, "ai.log");
+    this.maxBytes = maxBytes;
   }
 
   async log(entry: AILogEntry): Promise<void> {
@@ -61,11 +66,23 @@ export class FileAILogSink implements AILogSink {
       const dir = path.dirname(this.filePath);
       await fs.mkdir(dir, { recursive: true });
 
+      // Lightweight size-based single backup rotation to prevent unbounded disk/OOM growth
+      try {
+        const stat = await fs.stat(this.filePath);
+        if (stat.size >= this.maxBytes) {
+          await fs.rename(this.filePath, `${this.filePath}.1`);
+        }
+      } catch (statErr: any) {
+        if (statErr?.code !== "ENOENT") {
+          console.warn(`[FileAILogSink] Rotation check warning: ${statErr.message}`);
+        }
+      }
+
       const logLine = JSON.stringify(entry) + "\n";
       await fs.appendFile(this.filePath, logLine, "utf-8");
     } catch (err) {
       // Fail silently to prevent crashing the host process
-      console.error(`[FileAILogSink] Failed to write log line:`, err);
+      console.error(`[FileAILogSink] Failed to write log line:`, err instanceof Error ? err.message : String(err));
     }
   }
 }
@@ -126,16 +143,22 @@ export class TelemetryLogger {
   }
 
   /**
-   * Serializes an error into a flat, JSON-safe structure.
+   * Serializes an error into a flat, JSON-safe structure without leaking raw HTTP/Axios configs or query secrets.
    */
   private serializeError(error: unknown): LoggedError | undefined {
     if (!error) return undefined;
     const errObj = error as any;
+    const redact = (val: string) =>
+      val.replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
+
+    const message = redact(String(errObj.message || error || "Unknown error"));
+    const redactedStack =
+      typeof errObj.stack === "string" ? redact(errObj.stack) : undefined;
+
     return {
-      message: errObj.message || String(error),
-      code: errObj.code,
-      stack: errObj.stack,
-      raw: error,
+      message,
+      ...(errObj.code !== undefined ? { code: String(errObj.code) } : {}),
+      ...(redactedStack !== undefined ? { stack: redactedStack } : {}),
     };
   }
 

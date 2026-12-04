@@ -13,6 +13,7 @@ class AIWorker {
     this.leaseDurationMs = 5 * 60 * 1000; // 5 minutes lease timeout
     this.lastStuckRecovery = 0;
     this.consecutiveFailures = 0;
+    this.activeJobPromise = null;
   }
 
   /**
@@ -26,15 +27,33 @@ class AIWorker {
   }
 
   /**
-   * Stops the polling worker loop.
+   * Stops the polling worker loop and waits (up to timeoutMs) for any active job to settle.
    */
-  stop() {
+  async stop(timeoutMs = 10000) {
+    const wasRunning = this.running;
     this.running = false;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    console.log(`[AIWorker] Stopped background daemon`);
+
+    if (this.activeJobPromise) {
+      console.log(`[AIWorker] Waiting up to ${timeoutMs}ms for in-flight job to complete...`);
+      let timeoutHandle;
+      const timeoutPromise = new Promise((resolve) => {
+        timeoutHandle = setTimeout(resolve, timeoutMs);
+        if (timeoutHandle.unref) timeoutHandle.unref();
+      });
+      try {
+        await Promise.race([this.activeJobPromise, timeoutPromise]);
+      } finally {
+        clearTimeout(timeoutHandle);
+      }
+    }
+
+    if (wasRunning) {
+      console.log(`[AIWorker] Stopped background daemon`);
+    }
   }
 
   /**
@@ -66,8 +85,14 @@ class AIWorker {
 
       if (job) {
         console.log(`[AIWorker] Locked job ${job._id} for media asset ${job.mediaAssetId}`);
-        await this._processJob(job);
-        
+        this.activeJobPromise = this._processJob(job);
+        try {
+          await this.activeJobPromise;
+        } finally {
+          this.activeJobPromise = null;
+        }
+
+        if (!this.running) return;
         // Immediately try to process next job without delay
         this.timer = setTimeout(() => this._runLoop(), 0);
         return;

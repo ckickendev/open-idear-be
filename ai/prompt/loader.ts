@@ -47,7 +47,7 @@ export class FilePromptSource implements PromptSource {
    * @param baseDir Path to directory containing prompt files (default: src/ai/prompts)
    */
   constructor(baseDir?: string) {
-    this.baseDir = baseDir || path.resolve(process.cwd(), "src/ai/prompts");
+    this.baseDir = baseDir || path.resolve(__dirname, "../../src/ai/prompts");
   }
 
   async load(name: string, version: string): Promise<PromptDefinition> {

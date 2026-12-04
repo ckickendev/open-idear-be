@@ -29,7 +29,7 @@ export class PromptRegistry {
    */
   constructor(loader?: PromptLoader, baseDir?: string) {
     this.loader = loader || promptLoader;
-    this.baseDir = baseDir || path.resolve(process.cwd(), "src/ai/prompts");
+    this.baseDir = baseDir || path.resolve(__dirname, "../../src/ai/prompts");
   }
 
   /**

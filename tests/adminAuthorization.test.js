@@ -22,7 +22,10 @@ console.log("=================================================================="
 console.log("  OPENIDEAR — SPRINT S1: ADMIN AUTHORIZATION REGRESSION TESTS");
 console.log("==================================================================\n");
 
-const SECRET_KEY = process.env.SECRET_KEY || "SECRET_KEY";
+if (!process.env.SECRET_KEY) {
+  process.env.SECRET_KEY = "unit-test-only-jwt-secret-key";
+}
+const SECRET_KEY = process.env.SECRET_KEY;
 
 function createMockRes() {
   const res = {

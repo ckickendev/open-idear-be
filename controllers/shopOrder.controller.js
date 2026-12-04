@@ -3,6 +3,7 @@
 //  controllers/shopOrder.controller.js
 // =============================================================================
 
+const crypto = require("crypto");
 const express = require("express");
 const rateLimit = require("express-rate-limit");
 const { Controller } = require("../core");
@@ -26,7 +27,13 @@ const inquiryRateLimiter = rateLimit({
 const AdminOrCronMiddleware = async (req, res, next) => {
   const cronSecret = process.env.SHOP_CRON_SECRET;
   const providedSecret = req.headers["x-cron-secret"];
-  if (cronSecret && providedSecret && cronSecret === providedSecret) {
+  if (
+    typeof cronSecret === "string" &&
+    cronSecret.length > 0 &&
+    typeof providedSecret === "string" &&
+    Buffer.byteLength(cronSecret) === Buffer.byteLength(providedSecret) &&
+    crypto.timingSafeEqual(Buffer.from(cronSecret), Buffer.from(providedSecret))
+  ) {
     req.userInfo = { role: "admin", email: "system-cron@openidear.local" };
     return next();
   }
@@ -46,7 +53,11 @@ class ShopOrderController extends Controller {
    * Public: Submit purchase inquiry.
    */
   createInquiry = asyncHandler(async (req, res) => {
-    const clientIp = req.headers["x-forwarded-for"] || req.socket.remoteAddress || null;
+    const clientIp =
+      req.headers["cf-connecting-ip"] ||
+      req.ip ||
+      req.socket?.remoteAddress ||
+      null;
     const result = await shopOrderService.createInquiry(req.body, clientIp);
     const statusCode = result.isIdempotentRetry ? 200 : 201;
     res.status(statusCode).json({

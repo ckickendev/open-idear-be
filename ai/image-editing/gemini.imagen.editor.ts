@@ -101,7 +101,7 @@ export class GeminiImageEditProvider implements ImageEditProvider {
     const base64Image = request.sourceBuffer.toString("base64");
     const mimeType = request.sourceMimeType || "image/jpeg";
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_EDIT_MODEL}:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_EDIT_MODEL}:generateContent`;
 
     const body = {
       contents: [
@@ -127,7 +127,10 @@ export class GeminiImageEditProvider implements ImageEditProvider {
     let responseData: any;
     try {
       const response = await axios.post(url, body, {
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
         timeout: 120_000,
         signal: request.signal as any,
       });

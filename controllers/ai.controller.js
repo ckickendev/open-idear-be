@@ -1,7 +1,7 @@
 const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
-const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
+const { AuthMiddleware, AdminMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
 const { mediaSearchLimiter } = require("../middlewares/mediaRateLimit.middleware");
 const { buildSearchQuery } = require("../services/imageSearch/searchQueryBuilder");
 const { CreateArticlePlanningWorkflow, CreateArticleWorkflow, ArticleTranslationWorkflow, WriterAgent, diagramAgent, PublisherOrchestrator, PublisherCoverImageService, BrandVoiceService, InternalLinkAgent, aiFeatureRegistry, ideaGeneratorService, briefGeneratorService, outlineGeneratorService, contentInventoryService } = require("../ai");
@@ -554,11 +554,14 @@ class AIController extends Controller {
 
   /**
    * GET /ai/v1/telemetry
-   * Aggregates AI system stats from logs/ai.log.
+   * Aggregates AI system stats from recent bounded tail of ai.log (Admin only).
    */
   getTelemetry = asyncHandler(async (req, res) => {
-    const logPath = path.resolve(process.cwd(), "logs/ai.log");
-    
+    const defaultDir = process.env.LOG_DIR
+      ? path.resolve(process.env.LOG_DIR)
+      : path.resolve(__dirname, "../logs");
+    const logPath = path.join(defaultDir, "ai.log");
+
     let totalRequests = 0;
     let successfulRequests = 0;
     let failedRequests = 0;
@@ -568,7 +571,26 @@ class AIController extends Controller {
     const recentRequests = [];
 
     try {
-      const content = await fs.readFile(logPath, "utf-8");
+      const stat = await fs.stat(logPath);
+      const maxReadBytes = 1024 * 1024; // Cap read at 1 MB tail to prevent OOM
+      const startOffset = Math.max(0, stat.size - maxReadBytes);
+      const readLen = stat.size - startOffset;
+
+      let content = "";
+      if (readLen > 0) {
+        const handle = await fs.open(logPath, "r");
+        try {
+          const buffer = Buffer.alloc(readLen);
+          await handle.read(buffer, 0, readLen, startOffset);
+          content = buffer.toString("utf-8");
+          if (startOffset > 0) {
+            const firstNewline = content.indexOf("\n");
+            content = firstNewline !== -1 ? content.slice(firstNewline + 1) : "";
+          }
+        } finally {
+          await handle.close();
+        }
+      }
       const lines = content.split("\n").filter(line => line.trim());
       
       lines.forEach((line) => {
@@ -1483,7 +1505,7 @@ class AIController extends Controller {
     this._router.post(`${this._rootPath}/images/import`,      AuthMiddleware, this.importStockImage);
     this._router.post(`/ai/images/import`,                    AuthMiddleware, this.importStockImage);
     this._router.post(`${this._rootPath}/diagram/generate`,   AuthMiddleware, this.generateDiagram);
-    this._router.get( `${this._rootPath}/telemetry`,          AuthMiddleware, this.getTelemetry);
+    this._router.get( `${this._rootPath}/telemetry`,          AdminMiddleware, this.getTelemetry);
 
     // AI Content Studio
     this._router.post(`${this._rootPath}/content-studio/ideas`, OptionalAuthMiddleware, this.generateContentStudioIdeas);

@@ -85,7 +85,7 @@ export class GeminiImagenProvider implements ImageGenerationProvider {
     const geminiModels = ["gemini-2.5-flash-image", "gemini-3.1-flash-image"];
     for (const model of geminiModels) {
       try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
         const response = await axios.post(
           url,
           {
@@ -93,7 +93,10 @@ export class GeminiImagenProvider implements ImageGenerationProvider {
             generationConfig: { responseModalities: ["IMAGE"] },
           },
           {
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
             timeout: 60_000,
             signal: signal as any,
           }
@@ -125,7 +128,7 @@ export class GeminiImagenProvider implements ImageGenerationProvider {
     }
 
     // 2. Fallback to Imagen 3 predict endpoint
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict`;
 
     const body: Record<string, any> = {
       instances: [{ prompt: enrichedPrompt }],
@@ -139,7 +142,10 @@ export class GeminiImagenProvider implements ImageGenerationProvider {
     let responseData: any;
     try {
       const response = await axios.post(url, body, {
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
         timeout: 120_000,
         signal: signal as any,
       });

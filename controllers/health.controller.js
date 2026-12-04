@@ -8,6 +8,10 @@ const serverStartTime = new Date();
 class HealthController extends Controller {
   _rootPath = "";
   _router = express.Router();
+  _lastPingAt = 0;
+  _lastPingMs = null;
+  _lastPingOk = false;
+  _pingCacheTtlMs = 5000;
 
   constructor() {
     super();
@@ -32,7 +36,35 @@ class HealthController extends Controller {
     return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   };
 
-  getHealthData = async () => {
+  _checkDbPing = async () => {
+    const now = Date.now();
+    if (now - this._lastPingAt < this._pingCacheTtlMs) {
+      return { ok: this._lastPingOk, pingMs: this._lastPingMs };
+    }
+
+    let timeoutHandle;
+    try {
+      const start = Date.now();
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutHandle = setTimeout(() => reject(new Error("MongoDB ping timeout")), 2000);
+        if (timeoutHandle.unref) timeoutHandle.unref();
+      });
+      await Promise.race([mongoose.connection.db.admin().ping(), timeoutPromise]);
+      this._lastPingMs = Date.now() - start;
+      this._lastPingOk = true;
+    } catch (err) {
+      this._lastPingMs = null;
+      this._lastPingOk = false;
+    } finally {
+      clearTimeout(timeoutHandle);
+      this._lastPingAt = Date.now();
+    }
+
+    return { ok: this._lastPingOk, pingMs: this._lastPingMs };
+  };
+
+  getHealthData = async (isShuttingDown = false) => {
+    const isProd = process.env.NODE_ENV === "production";
     const readyState = mongoose.connection.readyState;
     const readyStateMap = {
       0: "Disconnected",
@@ -41,29 +73,32 @@ class HealthController extends Controller {
       3: "Disconnecting",
     };
     const dbStatus = readyStateMap[readyState] || "Unknown";
-    const isDbConnected = readyState === 1;
+    const isDbConnected = readyState === 1 && Boolean(mongoose.connection.db);
 
     let dbPingMs = null;
-    if (isDbConnected && mongoose.connection.db) {
-      try {
-        const start = Date.now();
-        await mongoose.connection.db.admin().ping();
-        dbPingMs = Date.now() - start;
-      } catch (err) {
-        dbPingMs = null;
-      }
+    let isPingOk = false;
+    if (isDbConnected && !isShuttingDown) {
+      const pingResult = await this._checkDbPing();
+      dbPingMs = pingResult.pingMs;
+      isPingOk = pingResult.ok;
     }
 
     const uptimeSeconds = process.uptime();
-    const mem = process.memoryUsage();
-    const isHealthy = isDbConnected;
+    const isHealthy = !isShuttingDown && isDbConnected && isPingOk;
+    const status = isShuttingDown
+      ? "shutting_down"
+      : isHealthy
+        ? "healthy"
+        : "degraded";
 
-    return {
-      status: isHealthy ? "healthy" : "degraded",
+    const payload = {
+      status,
       service: "OpenIdear Backend API",
-      message: isHealthy
-        ? "All services are running normally"
-        : "Database connection degraded",
+      message: isShuttingDown
+        ? "Service is draining active requests for shutdown"
+        : isHealthy
+          ? "All services are running normally"
+          : "Database connection degraded",
       timestamp: new Date().toISOString(),
       serverStartTime: serverStartTime.toISOString(),
       uptime: {
@@ -73,12 +108,16 @@ class HealthController extends Controller {
       environment: process.env.NODE_ENV || "development",
       database: {
         status: dbStatus,
-        connected: isDbConnected,
+        connected: isDbConnected && isPingOk,
         readyState,
-        name: mongoose.connection.name || "open-idear",
+        ...(isProd ? {} : { name: mongoose.connection.name || null }),
         pingMs: dbPingMs,
       },
-      system: {
+    };
+
+    if (!isProd) {
+      const mem = process.memoryUsage();
+      payload.system = {
         nodeVersion: process.version,
         platform: process.platform,
         arch: process.arch,
@@ -88,8 +127,10 @@ class HealthController extends Controller {
           heapTotal: this.formatBytes(mem.heapTotal),
           rss: this.formatBytes(mem.rss),
         },
-      },
-    };
+      };
+    }
+
+    return payload;
   };
 
   renderHtmlDashboard = (data) => {
@@ -302,7 +343,7 @@ class HealthController extends Controller {
         <div class="logo-badge">⚡</div>
         <div class="title">
           <h1>OpenIdear Backend</h1>
-          <p>Production API Service • Render Cloud</p>
+          <p>Production API Service</p>
         </div>
       </div>
       <div class="status-badge">
@@ -319,7 +360,7 @@ class HealthController extends Controller {
           ${data.database.status}
         </div>
         <div class="card-subtext">
-          ${data.database.pingMs !== null ? `Latency: ${data.database.pingMs}ms • ` : ""}${data.database.name}
+          ${data.database.pingMs !== null ? `Latency: ${data.database.pingMs}ms` : "Ping unavailable"}${data.database.name ? ` • ${data.database.name}` : ""}
         </div>
       </div>
 
@@ -330,18 +371,18 @@ class HealthController extends Controller {
         <div class="card-subtext">Started ${new Date(data.serverStartTime).toLocaleDateString()}</div>
       </div>
 
-      <!-- Memory -->
+      ${data.system ? `<!-- Memory -->
       <div class="card">
         <div class="card-label">🧠 Memory Usage</div>
         <div class="card-value">${data.system.memory.heapUsed}</div>
         <div class="card-subtext">RSS: ${data.system.memory.rss} • Total: ${data.system.memory.heapTotal}</div>
-      </div>
+      </div>` : ""}
 
       <!-- Environment -->
       <div class="card">
         <div class="card-label">🌍 Environment</div>
         <div class="card-value" style="text-transform: capitalize;">${data.environment}</div>
-        <div class="card-subtext">Node ${data.system.nodeVersion} (${data.system.platform})</div>
+        <div class="card-subtext">${data.system ? `Node ${data.system.nodeVersion} (${data.system.platform})` : "Managed Runtime"}</div>
       </div>
     </div>
 
@@ -377,7 +418,8 @@ class HealthController extends Controller {
   };
 
   getHealth = asyncHandler(async (req, res) => {
-    const data = await this.getHealthData();
+    const isShuttingDown = Boolean(req?.app?.locals?.isShuttingDown);
+    const data = await this.getHealthData(isShuttingDown);
     const statusCode = data.status === "healthy" ? 200 : 503;
 
     // Check if request prefers HTML (e.g. browser address bar)
@@ -403,6 +445,7 @@ class HealthController extends Controller {
   getPing = (req, res) => {
     res.setHeader("Content-Type", "application/json");
     res.status(200).json({
+      status: "alive",
       message: "pong",
       timestamp: new Date().toISOString(),
       uptime: Math.floor(process.uptime()),
@@ -410,11 +453,15 @@ class HealthController extends Controller {
   };
 
   initController = () => {
-    // Health check routes
+    // Readiness check routes (verifies DB connectivity & non-draining state)
     this._router.get("/", this.getHealth);
     this._router.get("/health", this.getHealth);
     this._router.get("/api/health", this.getHealth);
+    this._router.get("/health/ready", this.getHealth);
+
+    // Liveness check routes (zero-DB lightweight process responsiveness probe)
     this._router.get("/ping", this.getPing);
+    this._router.get("/health/live", this.getPing);
   };
 }
 

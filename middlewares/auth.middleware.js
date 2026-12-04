@@ -1,7 +1,16 @@
+const path = require("path");
 const jwt = require("jsonwebtoken");
-require("dotenv").config();
+require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 const { NotFoundException, UnauthorizedException } = require("../exceptions");
 const { User } = require("../models");
+
+function _getJwtSecret() {
+  const secret = process.env.SECRET_KEY;
+  if (!secret || !String(secret).trim()) {
+    throw new Error("JWT SECRET_KEY is not configured");
+  }
+  return secret;
+}
 
 function _extractToken(req) {
   const headersToken = req?.headers["authorization"];
@@ -25,7 +34,7 @@ async function _verifyToken(req) {
   if (!tokenClient) {
     throw new UnauthorizedException("No token provided");
   }
-  const validToken = jwt.verify(tokenClient, process.env.SECRET_KEY || "SECRET_KEY", {
+  const validToken = jwt.verify(tokenClient, _getJwtSecret(), {
     algorithms: ["HS256"],
   });
   const checkingUser = await User.findOne({ email: validToken.email }).select('_id role email username activate');

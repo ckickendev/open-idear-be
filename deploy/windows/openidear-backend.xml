@@ -1,0 +1,36 @@
+<service>
+  <id>openidear-backend</id>
+  <name>OpenIdear Backend API</name>
+  <description>OpenIdear Node.js Express Backend and AI Worker (Port 5001)</description>
+
+  <!-- Invoke node.exe directly so WinSW Ctrl+C (SIGINT) reaches Node.js without cmd.exe/npm shims -->
+  <executable>C:\Program Files\nodejs\node.exe</executable>
+  <arguments>index.js</arguments>
+  <workingdirectory>C:\HomeServer\applications\openidear\source\open-idear-be</workingdirectory>
+
+  <!-- Production runtime flags; secrets remain in NTFS-restricted .env inside workingdirectory -->
+  <env name="NODE_ENV" value="production" />
+  <env name="PORT" value="5001" />
+  <env name="LOG_DIR" value="C:\HomeServer\applications\openidear\logs" />
+  <env name="NO_COLOR" value="1" />
+
+  <!-- Boot & Graceful Shutdown -->
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <stoptimeout>20 sec</stoptimeout>
+
+  <!-- Tiered Crash Recovery Policy -->
+  <onfailure action="restart" delay="5 sec" />
+  <onfailure action="restart" delay="15 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <resetfailure>1 hour</resetfailure>
+
+  <!-- Persistent stdout/stderr Capture & Automatic Rotation -->
+  <logpath>C:\HomeServer\applications\openidear\logs</logpath>
+  <log mode="roll-by-size-time">
+    <sizeThreshold>10240</sizeThreshold>
+    <pattern>yyyyMMdd</pattern>
+    <autoRollAtTime>00:00:00</autoRollAtTime>
+    <keepFiles>14</keepFiles>
+  </log>
+</service>
