@@ -119,6 +119,10 @@ const postTranslationSchema = new Schema(
               { _id: false }
             ),
           },
+          researchReport: { type: Schema.Types.Mixed },
+          factCheckReport: { type: Schema.Types.Mixed },
+          aeoReport: { type: Schema.Types.Mixed },
+          reviewRequired: { type: Boolean },
         },
         { _id: false }
       ),

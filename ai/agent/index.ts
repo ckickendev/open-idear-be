@@ -12,6 +12,8 @@ export { PlannerAgent, type PlannerInput } from "./planner.agent";
 export { PlannerSchema, type PlannerOutline } from "./planner.schema";
 export { OutlineAgent, outlineAgent } from "./outline.agent";
 export { ResearchAgent, researchAgent, ResearchInputSchema, type ResearchInput } from "./research.agent";
+export { FactCheckAgent, factCheckAgent, FactCheckInputSchema, FactCheckError, type FactCheckInput } from "./factCheck.agent";
+export { AEOOptimizerAgent, aeoOptimizerAgent, AEOInputSchema, AEOError, type AEOInput } from "./aeoOptimizer.agent";
 export { WriterAgent, normalizeWriterExecutionInput, type WriterInput, type ExtendedWriterOutput } from "./writer.agent";
 export { WriterSchema, type WriterOutput, ImageSuggestionSchema, type ImageSuggestion, VisualTypeEnum, type VisualType, VisualSuggestionSchema, type VisualSuggestion } from "./writer.schema";
 export { DiagramAgent, diagramAgent, type DiagramType, type DiagramRequest, type DiagramResult } from "./diagram.agent";

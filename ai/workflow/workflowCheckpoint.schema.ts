@@ -126,7 +126,7 @@ const FORBIDDEN_CHECKPOINT_KEYS = new Set([
   "systemprompt",
 ]);
 
-function assertNoForbiddenKeysOrLiveObjects(value: unknown, pathLabel = "checkpoint", depth = 0): void {
+export function assertNoForbiddenKeysOrLiveObjects(value: unknown, pathLabel = "checkpoint", depth = 0): void {
   if (depth > 20) {
     throw new CheckpointIntegrityError(`Checkpoint nesting depth exceeded at ${pathLabel}.`);
   }

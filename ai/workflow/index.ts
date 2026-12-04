@@ -197,3 +197,10 @@ export {
   isPermanentWorkflowError,
   type WorkerLease,
 } from "./workflowCheckpoint.service";
+
+export {
+  WorkflowJobProcessor,
+  workflowJobProcessor,
+  WorkflowDispatchInputSchema,
+  type WorkflowDispatchInput,
+} from "./workflowJobProcessor";

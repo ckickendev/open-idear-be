@@ -156,6 +156,10 @@ const aiJobSchema = new Schema(
       type: Schema.Types.Mixed,
       default: null,
     },
+    workflowInput: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
     stageIdempotencyKeys: {
       type: Schema.Types.Mixed,
       default: null,

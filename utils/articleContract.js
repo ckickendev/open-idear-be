@@ -43,12 +43,41 @@ const SENSITIVE_AI_CONTEXT_KEY_REGEX =
 const SECRET_VALUE_REGEX =
   /(?:sk-[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._~+/-]{10,})/gi;
 
-const ALLOWED_AI_CONTEXT_TOP_KEYS = new Set([
+const LEGACY_AI_CONTEXT_TOP_KEYS = new Set([
   "plannerOutput",
   "writerOutput",
   "growthResults",
   "generation",
 ]);
+
+const SPRINT4_AI_CONTEXT_REPORT_KEYS = new Set([
+  "researchReport",
+  "factCheckReport",
+  "aeoReport",
+  "reviewRequired",
+]);
+
+const ALLOWED_AI_CONTEXT_TOP_KEYS = new Set([
+  ...LEGACY_AI_CONTEXT_TOP_KEYS,
+  ...SPRINT4_AI_CONTEXT_REPORT_KEYS,
+]);
+
+let _sprint4ValidatorsCache = null;
+function getSprint4ReportValidators() {
+  if (!_sprint4ValidatorsCache) {
+    const {
+      validateResearchReport,
+      factCheckValidationService,
+      validateAEOReport,
+    } = require("../ai/research");
+    _sprint4ValidatorsCache = {
+      validateResearchReport,
+      factCheckValidationService,
+      validateAEOReport,
+    };
+  }
+  return _sprint4ValidatorsCache;
+}
 
 const MAX_URL_LENGTH = 2048;
 const MAX_AI_CONTEXT_DEPTH = 5;
@@ -266,8 +295,53 @@ function sanitizeAiContextValue(value, depth = 0) {
 }
 
 /**
+ * Redacts secret/bearer patterns and rejects forbidden keys or excessive depth
+ * inside already schema-validated Sprint 4 reports without truncating valid
+ * schema-bounded strings (e.g. 4000-char source excerpts).
+ */
+function redactValidatedReportTree(value, depth = 0, maxDepth = 8) {
+  if (depth > maxDepth) {
+    throw new BadRequestException("aiContext report exceeds maximum allowed nesting depth");
+  }
+  if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number") {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new BadRequestException("aiContext report contains non-finite numeric value");
+    }
+    return value;
+  }
+  if (typeof value === "string") {
+    return value.replace(SECRET_VALUE_REGEX, "[REDACTED]");
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValidatedReportTree(item, depth + 1, maxDepth));
+  }
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const [key, rawVal] of Object.entries(value)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") {
+        continue;
+      }
+      if (SENSITIVE_AI_CONTEXT_KEY_REGEX.test(key)) {
+        throw new BadRequestException(`Forbidden sensitive key "${key}" in aiContext report`);
+      }
+      out[key] = redactValidatedReportTree(rawVal, depth + 1, maxDepth);
+    }
+    return out;
+  }
+  throw new BadRequestException("aiContext report contains non-serializable value");
+}
+
+/**
  * Sanitizes incoming aiContext object for persistence on Post and PostTranslation.
  * Returns undefined when omitted so callers do not wipe existing data; returns null on explicit clear.
+ *
+ * Sprint 4 (S4-INT-01.3):
+ * - Validates `researchReport`, `factCheckReport`, `aeoReport` against their authoritative
+ *   Zod contracts (`validateResearchReport`, `factCheckValidationService.validateReport`, `validateAEOReport`).
+ * - Explicitly distinguishes absent (`undefined`) reports from invalid reports: invalid reports
+ *   throw `BadRequestException` (HTTP 400) rather than being silently dropped or converted.
+ * - Enforces `MAX_AI_CONTEXT_BYTES` (64 KB) without ever silently discarding Sprint 4 reports.
+ *
  * @param {unknown} aiContext
  * @returns {Record<string, any> | null | undefined}
  */
@@ -277,7 +351,7 @@ function sanitizeAiContext(aiContext) {
   if (!isPlainObject(aiContext)) return undefined;
 
   const filtered = {};
-  for (const key of ALLOWED_AI_CONTEXT_TOP_KEYS) {
+  for (const key of LEGACY_AI_CONTEXT_TOP_KEYS) {
     if (aiContext[key] !== undefined) {
       const cleaned = sanitizeAiContextValue(aiContext[key], 1);
       if (cleaned !== undefined) {
@@ -286,10 +360,140 @@ function sanitizeAiContext(aiContext) {
     }
   }
 
+  const hasSprint4Fields =
+    aiContext.researchReport !== undefined ||
+    aiContext.factCheckReport !== undefined ||
+    aiContext.aeoReport !== undefined ||
+    aiContext.reviewRequired !== undefined;
+
+  if (hasSprint4Fields) {
+    const {
+      validateResearchReport,
+      factCheckValidationService,
+      validateAEOReport,
+    } = getSprint4ReportValidators();
+
+    if (aiContext.researchReport !== undefined && aiContext.researchReport !== null) {
+      if (!isPlainObject(aiContext.researchReport)) {
+        throw new BadRequestException("Invalid aiContext.researchReport: must be a valid ResearchReport object");
+      }
+      const redactedResearch = redactValidatedReportTree(aiContext.researchReport);
+      try {
+        filtered.researchReport = validateResearchReport(redactedResearch);
+      } catch (err) {
+        throw new BadRequestException(
+          `Invalid aiContext.researchReport: ${err && err.message ? err.message : "schema validation failed"}`
+        );
+      }
+    }
+
+    if (aiContext.factCheckReport !== undefined && aiContext.factCheckReport !== null) {
+      if (!isPlainObject(aiContext.factCheckReport)) {
+        throw new BadRequestException("Invalid aiContext.factCheckReport: must be a valid FactCheckReport object");
+      }
+      const redactedFactCheck = redactValidatedReportTree(aiContext.factCheckReport);
+      try {
+        const validatedFc = factCheckValidationService.validateReport(
+          redactedFactCheck,
+          filtered.researchReport
+        );
+        // Even when researchReport is omitted, supported/contradicted claims must cite >= 1 sourceId
+        for (const claim of validatedFc.claims) {
+          if (
+            (claim.classification === "supported" || claim.classification === "contradicted") &&
+            (!Array.isArray(claim.sourceIds) || claim.sourceIds.length === 0)
+          ) {
+            throw new Error(
+              `claim "${claim.claimId}" cannot be marked "${claim.classification}" without valid sourceIds`
+            );
+          }
+        }
+        filtered.factCheckReport = validatedFc;
+      } catch (err) {
+        throw new BadRequestException(
+          `Invalid aiContext.factCheckReport: ${err && err.message ? err.message : "schema validation failed"}`
+        );
+      }
+    }
+
+    if (aiContext.aeoReport !== undefined && aiContext.aeoReport !== null) {
+      if (!isPlainObject(aiContext.aeoReport)) {
+        throw new BadRequestException("Invalid aiContext.aeoReport: must be a valid AEOReport object");
+      }
+      const redactedAeo = redactValidatedReportTree(aiContext.aeoReport);
+      try {
+        filtered.aeoReport = validateAEOReport(redactedAeo);
+      } catch (err) {
+        throw new BadRequestException(
+          `Invalid aiContext.aeoReport: ${err && err.message ? err.message : "schema validation failed"}`
+        );
+      }
+    }
+
+    if (aiContext.reviewRequired !== undefined && aiContext.reviewRequired !== null) {
+      if (typeof aiContext.reviewRequired !== "boolean") {
+        throw new BadRequestException("Invalid aiContext.reviewRequired: must be a boolean");
+      }
+      // Never allow reviewRequired to clear an active FactCheckReport review requirement
+      filtered.reviewRequired = Boolean(
+        aiContext.reviewRequired || (filtered.factCheckReport && filtered.factCheckReport.reviewRequired)
+      );
+    } else if (filtered.factCheckReport) {
+      filtered.reviewRequired = Boolean(filtered.factCheckReport.reviewRequired);
+    }
+  }
+
   // Enforce serialized size budget (64KB)
   let serialized = JSON.stringify(filtered);
   if (Buffer.byteLength(serialized, "utf8") > MAX_AI_CONTEXT_BYTES) {
-    // Drop verbose optional growthResults / raw outline strings first before giving up
+    const hasPersistedReports = Boolean(
+      filtered.researchReport || filtered.factCheckReport || filtered.aeoReport
+    );
+
+    if (hasPersistedReports) {
+      // Compact optional legacy growthResults/verbose plannerOutput & long source extractedContent first,
+      // NEVER discarding any Sprint 4 report or claim/issue entry.
+      const compactWithReports = {};
+      if (filtered.generation) compactWithReports.generation = filtered.generation;
+      if (filtered.writerOutput) compactWithReports.writerOutput = filtered.writerOutput;
+      if (filtered.plannerOutput) {
+        compactWithReports.plannerOutput = {
+          source: filtered.plannerOutput.source,
+          topic: filtered.plannerOutput.topic,
+          ideaTitle: filtered.plannerOutput.ideaTitle || filtered.plannerOutput.title,
+          hook: filtered.plannerOutput.hook,
+          contentType: filtered.plannerOutput.contentType,
+        };
+      }
+      if (filtered.researchReport) {
+        const { validateResearchReport } = getSprint4ReportValidators();
+        const trimmedSources = filtered.researchReport.sources.map((s) => ({
+          ...s,
+          ...(typeof s.extractedContent === "string"
+            ? { extractedContent: s.extractedContent.slice(0, 600) }
+            : {}),
+        }));
+        compactWithReports.researchReport = validateResearchReport({
+          ...filtered.researchReport,
+          sources: trimmedSources,
+        });
+      }
+      if (filtered.factCheckReport) compactWithReports.factCheckReport = filtered.factCheckReport;
+      if (filtered.aeoReport) compactWithReports.aeoReport = filtered.aeoReport;
+      if (filtered.reviewRequired !== undefined) {
+        compactWithReports.reviewRequired = filtered.reviewRequired;
+      }
+
+      const compactBytes = Buffer.byteLength(JSON.stringify(compactWithReports), "utf8");
+      if (compactBytes > MAX_AI_CONTEXT_BYTES) {
+        throw new BadRequestException(
+          `aiContext exceeds maximum allowed size (${compactBytes} > ${MAX_AI_CONTEXT_BYTES} bytes)`
+        );
+      }
+      return compactWithReports;
+    }
+
+    // Legacy compaction (when no Sprint 4 reports are attached)
     const compact = {};
     if (filtered.generation) compact.generation = filtered.generation;
     if (filtered.writerOutput) compact.writerOutput = filtered.writerOutput;

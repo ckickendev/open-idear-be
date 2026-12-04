@@ -19,6 +19,7 @@ import {
   CHECKPOINT_SCHEMA_VERSION,
   CheckpointIntegrityError,
   InvalidJobTransitionError,
+  assertNoForbiddenKeysOrLiveObjects,
   assertValidJobTransition,
   validateCheckpointPayload,
   type AIJobStatus,
@@ -119,9 +120,13 @@ export class WorkflowCheckpointService {
     capability: string;
     inputFingerprint: string;
     articleId?: string;
+    workflowInput?: Record<string, unknown>;
     maxAttempts?: number;
     forceNew?: boolean;
   }): Promise<{ job: any; isExisting: boolean }> {
+    if (params.workflowInput !== undefined) {
+      assertNoForbiddenKeysOrLiveObjects(params.workflowInput, "workflowInput");
+    }
     if (!params.forceNew) {
       const existing = await this.model.findOne({
         user: params.userId,
@@ -145,6 +150,7 @@ export class WorkflowCheckpointService {
       checkpointVersion: CHECKPOINT_SCHEMA_VERSION,
       checkpointSeq: 0,
       checkpoint: null,
+      workflowInput: params.workflowInput ?? null,
       stageIdempotencyKeys: {},
       attempts: 0,
       maxAttempts: params.maxAttempts ?? 3,
