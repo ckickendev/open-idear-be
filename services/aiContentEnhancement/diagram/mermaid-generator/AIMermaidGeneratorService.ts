@@ -7,6 +7,7 @@
  */
 
 import { providerRegistry } from "../../../../ai/provider";
+import { executeProviderWithPolicy } from "../../../../ai/execution/retryPolicy";
 import { aiLogger } from "../../../../ai/telemetry";
 import { MermaidDiagramSchema, type MermaidDiagram } from "../schemas/diagram.schema";
 
@@ -53,12 +54,29 @@ Content: ${input.sectionContent.slice(0, 800)}
 Article context: ${input.articleContext.slice(0, 500)}`;
 
     try {
-      const completion = await provider.complete(
-        [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        { model: "fast", temperature: 0.3 }
+      const completion = await executeProviderWithPolicy(
+        ({ signal }) =>
+          provider.generate(
+            [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: userPrompt },
+            ],
+            { model: "fast", temperature: 0.3, signal }
+          ),
+        {
+          maxAttempts: 2,
+          attemptTimeoutMs: 30_000,
+          maxTotalDurationMs: 45_000,
+          userId: (input as any).userId ? String((input as any).userId) : undefined,
+          workload: "ai_text",
+          signal: (input as any).signal,
+          metadata: {
+            featureId: "content_enhancement",
+            provider: provider.id,
+            model: "fast",
+            operation: "AIMermaidGeneratorService.generate",
+          },
+        }
       );
 
       let code = (completion.text || "").trim();

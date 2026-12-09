@@ -3,6 +3,7 @@ const { Service } = require("../core");
 const { NotFoundException, BadRequestException, ForbiddenException, ServerException } = require("../exceptions");
 const { Lesson, Chapter, Course, KnowledgeCheck, KnowledgeCheckAttempt, LessonIntelligence } = require("../models");
 const { providerRegistry } = require("../ai/provider");
+const { executeProviderWithPolicy } = require("../ai/execution/retryPolicy");
 const { COURSE_INTELLIGENCE_PROMPTS } = require("../ai/course-intelligence/prompts");
 const aiJobService = require("./aiJob.services");
 const courseIntelligenceService = require("./courseIntelligence.services");
@@ -82,8 +83,10 @@ class KnowledgeCheckService extends Service {
         });
 
         try {
-            const provider = providerRegistry.getProvider();
-            if (!provider) {
+            let provider;
+            try {
+                provider = providerRegistry.getDefault();
+            } catch (providerErr) {
                 throw new ServerException("AI Provider is not configured. Please check GEMINI_API_KEY.");
             }
 
@@ -96,11 +99,32 @@ class KnowledgeCheckService extends Service {
                 count: Math.min(5, Math.max(3, count)),
             });
 
-            const completion = await provider.completeJSON([
-                { role: "user", content: prompt },
-            ]);
+            const completion = await executeProviderWithPolicy(
+                ({ signal }) =>
+                    provider.generateJSON(
+                        [{ role: "user", content: prompt }],
+                        { model: "fast", temperature: 0.2, signal }
+                    ),
+                {
+                    maxAttempts: 2,
+                    attemptTimeoutMs: 30000,
+                    maxTotalDurationMs: 45000,
+                    userId: userId ? userId.toString() : undefined,
+                    workload: "ai_text",
+                    metadata: {
+                        featureId: "course.lesson.knowledge_check",
+                        provider: provider.id,
+                        model: "fast",
+                        operation: "generateKnowledgeCheck",
+                    },
+                }
+            );
 
-            const quizData = completion.data || {};
+            if (!completion || !completion.data || typeof completion.data !== "object" || Array.isArray(completion.data)) {
+                throw new Error("AI provider returned malformed structured output for knowledge check.");
+            }
+
+            const quizData = completion.data;
             const rawQuestions = Array.isArray(quizData.questions) ? quizData.questions : [];
 
             if (rawQuestions.length === 0) {

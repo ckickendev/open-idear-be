@@ -12,6 +12,7 @@ const {
     TutorMessage,
 } = require("../models");
 const { providerRegistry } = require("../ai/provider");
+const { executeProviderWithPolicy } = require("../ai/execution/retryPolicy");
 const { COURSE_INTELLIGENCE_PROMPTS } = require("../ai/course-intelligence/prompts");
 
 class TutorService extends Service {
@@ -222,8 +223,10 @@ class TutorService extends Service {
         );
 
         try {
-            const provider = providerRegistry.getProvider();
-            if (!provider) {
+            let provider;
+            try {
+                provider = providerRegistry.getDefault();
+            } catch (providerErr) {
                 throw new ServerException("AI Provider is not configured. Please check GEMINI_API_KEY.");
             }
 
@@ -234,11 +237,32 @@ class TutorService extends Service {
                 conversationHistory,
             });
 
-            const completion = await provider.completeJSON([
-                { role: "user", content: prompt },
-            ]);
+            const completion = await executeProviderWithPolicy(
+                ({ signal }) =>
+                    provider.generateJSON(
+                        [{ role: "user", content: prompt }],
+                        { model: "fast", temperature: 0.3, signal }
+                    ),
+                {
+                    maxAttempts: 2,
+                    attemptTimeoutMs: 30000,
+                    maxTotalDurationMs: 45000,
+                    userId: userId ? userId.toString() : undefined,
+                    workload: "ai_text",
+                    metadata: {
+                        featureId: "course.lesson.tutor",
+                        provider: provider.id,
+                        model: "fast",
+                        operation: "sendTutorMessage",
+                    },
+                }
+            );
 
-            const responseData = completion.data || {};
+            if (!completion || !completion.data || typeof completion.data !== "object" || Array.isArray(completion.data)) {
+                throw new Error("AI provider returned malformed structured output for tutor response.");
+            }
+
+            const responseData = completion.data;
 
             // Validate and sanitize structured output
             const answer = String(responseData.answer || "Tôi có thể hỗ trợ bạn giải thích các kiến thức trong bài học này.").trim().slice(0, 4000);

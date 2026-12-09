@@ -57,9 +57,9 @@ export class SmartPublishWorkflow {
     // ── Phase 1: Concurrent AI Tasks ──────────────────────────────────────
 
     const [descResult, tagsResult, categoryResult] = await Promise.allSettled([
-      generateDescription(input.title, input.content, input.signal),
-      suggestTags(input.title, input.content, input.signal),
-      detectCategory(input.title, input.content, input.signal),
+      generateDescription(input.title, input.content, input.signal, input.userId),
+      suggestTags(input.title, input.content, input.signal, input.userId),
+      detectCategory(input.title, input.content, input.signal, input.userId),
     ]);
 
     // Collect description

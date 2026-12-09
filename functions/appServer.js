@@ -174,11 +174,23 @@ class AppServer {
     // Global error handler
 
     this._app.use((err, req, res, next) => {
-      ConsoleLogger.error(`Error: ${redactSensitiveText(err.message || "Internal Server Error")}`);
-      const status = err.status || 500;
+      const safeMessage = redactSensitiveText(err?.message || "Internal Server Error");
+      ConsoleLogger.error(`Error: ${safeMessage}`);
+      const status =
+        typeof err?.status === "number" && err.status >= 400 && err.status < 600
+          ? err.status
+          : 500;
+      const isProduction = process.env.NODE_ENV === "production";
+      const clientMessage =
+        status >= 500 && isProduction ? "Internal Server Error" : safeMessage;
+      if (typeof err?.retryAfterSeconds === "number" && err.retryAfterSeconds > 0) {
+        res.setHeader("Retry-After", String(err.retryAfterSeconds));
+      }
       res.status(status).json({
-        error: err.message || "Internal Server Error",
-        status
+        error: clientMessage,
+        status,
+        ...(err?.code ? { code: err.code } : {}),
+        ...(typeof err?.retryAfterSeconds === "number" ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
       });
     });
   }

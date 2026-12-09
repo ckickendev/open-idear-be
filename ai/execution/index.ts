@@ -45,3 +45,30 @@ export {
   ExecutionFacade,
   aiExecutionFacade,
 } from "./facade";
+
+export {
+  classifyAIError,
+  computeBackoffDelayMs,
+  extractRetryAfterMs,
+  sleepWithAbort,
+  executeWithRetryPolicy,
+  executeProviderWithPolicy,
+  DEFAULT_RETRY_POLICY,
+  type ClassifiedAIError,
+  type ClassifiedErrorCategory,
+  type RetryPolicyConfig,
+  type RetryObservabilityMetadata,
+  type RetryExecutionResult,
+} from "./retryPolicy";
+
+export {
+  AIConcurrencyLimiter,
+  ConcurrencyLimitError,
+  aiConcurrencyLimiter,
+  buildDefaultConcurrencyConfig,
+  type AIConcurrencyConfig,
+  type AIConcurrencyWorkload,
+  type ConcurrencyPermit,
+  type ConcurrencySnapshot,
+  type WorkloadConcurrencyConfig,
+} from "./concurrencyLimiter";

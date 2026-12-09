@@ -9,7 +9,9 @@ function redactSensitiveText(input) {
     .replace(/(mongodb(?:\+srv)?:\/\/)([^@\s/]+)@/gi, "$1[REDACTED]@")
     .replace(/([?&](?:key|api_key|apikey|token|access_token|secret|password)=)[^&\s"']+/gi, "$1[REDACTED]")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
-    .replace(/((?:x-goog-api-key|AccessKey|Authorization)["']?\s*[:=]\s*["']?)[^"',\s}\]]+/gi, "$1[REDACTED]");
+    .replace(/((?:x-goog-api-key|AccessKey|Authorization|GEMINI_API_KEY|OPENAI_API_KEY|SECRET_KEY)["']?\s*[:=]\s*["']?)[^"',\s}\]]+/gi, "$1[REDACTED]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[REDACTED_API_KEY]")
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_API_KEY]");
 }
 
 function sanitizeError(err) {

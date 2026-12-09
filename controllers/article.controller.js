@@ -1,7 +1,7 @@
 const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
-const { AuthMiddleware } = require("../middlewares/auth.middleware");
+const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
 const { articleVersionService } = require("../services/articleVersion.services");
 
 // =============================================================================
@@ -32,7 +32,10 @@ class ArticleController extends Controller {
    */
   getHistory = asyncHandler(async (req, res) => {
     const { slug } = req.params;
-    const result = await articleVersionService.getVersionHistory(slug);
+    const result = await articleVersionService.getVersionHistory(slug, {
+      viewer: req.userInfo || null,
+      enforceVisibility: true,
+    });
     res.status(200).json({
       success: true,
       article: result.article,
@@ -46,7 +49,10 @@ class ArticleController extends Controller {
    */
   getVersion = asyncHandler(async (req, res) => {
     const { slug, version } = req.params;
-    const result = await articleVersionService.getVersionContent(slug, version);
+    const result = await articleVersionService.getVersionContent(slug, version, {
+      viewer: req.userInfo || null,
+      enforceVisibility: true,
+    });
     res.status(200).json({
       success: true,
       article: result.article,
@@ -60,22 +66,37 @@ class ArticleController extends Controller {
    * Rules: authenticated, owner only, immutable versions, automatic version increment.
    */
   createVersion = asyncHandler(async (req, res) => {
+    if (!req.userInfo?._id) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
     const { id } = req.params;
-    const userId = req.userInfo?._id;
-    const { markdown, html, blocks, changelog, source, isMajor } = req.body;
+    const userId = req.userInfo._id;
+    const { markdown, html, blocks, changelog, source, isMajor, force, locale } = req.body || {};
 
-    const result = await articleVersionService.createNewVersion(id, userId, {
-      markdown,
-      html,
-      blocks,
-      changelog,
-      source,
-      isMajor,
-    });
+    const result = await articleVersionService.createNewVersion(
+      id,
+      userId,
+      {
+        markdown,
+        html,
+        blocks,
+        changelog,
+        source,
+        isMajor,
+        force,
+      },
+      {
+        userRole: req.userInfo.role,
+        locale: locale || req.query?.locale,
+      }
+    );
 
     res.status(201).json({
       success: true,
-      message: `Version ${result.version.version} created successfully`,
+      message: result.deduplicated
+        ? `Version ${result.version.version} already matches latest snapshot`
+        : `Version ${result.version.version} created successfully`,
+      deduplicated: Boolean(result.deduplicated),
       version: result.version,
       post: result.post,
     });
@@ -87,15 +108,22 @@ class ArticleController extends Controller {
    * Never mutates history.
    */
   rollback = asyncHandler(async (req, res) => {
+    if (!req.userInfo?._id) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
     const { id, version } = req.params;
-    const userId = req.userInfo?._id;
-    const { changelog } = req.body;
+    const userId = req.userInfo._id;
+    const { changelog, locale } = req.body || {};
 
     const result = await articleVersionService.rollbackVersion(
       id,
       userId,
       version,
-      changelog
+      changelog,
+      {
+        userRole: req.userInfo.role,
+        locale: locale || req.query?.locale,
+      }
     );
 
     res.status(200).json({
@@ -108,14 +136,14 @@ class ArticleController extends Controller {
 
   initController = () => {
     // Standard Sprint 1 REST routes: /articles/...
-    this._router.get(`${this._rootPath}/:slug/history`, this.getHistory);
-    this._router.get(`${this._rootPath}/:slug/version/:version`, this.getVersion);
+    this._router.get(`${this._rootPath}/:slug/history`, OptionalAuthMiddleware, this.getHistory);
+    this._router.get(`${this._rootPath}/:slug/version/:version`, OptionalAuthMiddleware, this.getVersion);
     this._router.post(`${this._rootPath}/:id/version`, AuthMiddleware, this.createVersion);
     this._router.patch(`${this._rootPath}/:id/rollback/:version`, AuthMiddleware, this.rollback);
 
     // Compatibility aliases under /post/...
-    this._router.get(`/post/:slug/history`, this.getHistory);
-    this._router.get(`/post/:slug/version/:version`, this.getVersion);
+    this._router.get(`/post/:slug/history`, OptionalAuthMiddleware, this.getHistory);
+    this._router.get(`/post/:slug/version/:version`, OptionalAuthMiddleware, this.getVersion);
     this._router.post(`/post/:id/version`, AuthMiddleware, this.createVersion);
     this._router.patch(`/post/:id/rollback/:version`, AuthMiddleware, this.rollback);
   };

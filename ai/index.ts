@@ -26,6 +26,7 @@ export {
 export {
   PromptBuilder,
   type BuiltPrompt,
+  type PromptBuilderOptions,
   PromptLoader,
   FilePromptSource,
   promptLoader,
@@ -35,6 +36,8 @@ export {
   promptRegistry,
   PromptVersionManager,
   promptVersionManager,
+  PromptVariableError,
+  PromptMetadataError,
 } from "./prompt";
 
 // ─── Context Layer ────────────────────────────────────────────────────────────
@@ -333,6 +336,8 @@ export {
 // ─── Brand Voice Layer ─────────────────────────────────────────────────────────
 export {
   BrandVoiceService,
+  BrandVoiceValidationError,
+  BrandVoiceAccessError,
   type BrandVoiceProfile,
   DEFAULT_BRAND_VOICE,
 } from "./brand-voice";

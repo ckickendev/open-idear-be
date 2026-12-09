@@ -1,6 +1,7 @@
 import axios from "axios";
 import { ITranscriptProvider, TranscriptResult, TranscriptSegment } from "./types";
 import { providerRegistry } from "../provider";
+import { executeProviderWithPolicy } from "../execution/retryPolicy";
 
 export class CourseTranscriptProvider implements ITranscriptProvider {
   async transcribe(input: {
@@ -180,7 +181,12 @@ export class CourseTranscriptProvider implements ITranscriptProvider {
     description?: string;
     duration?: number;
   }): Promise<TranscriptResult> {
-    const provider = providerRegistry.getProvider();
+    let provider;
+    try {
+      provider = providerRegistry.getDefault();
+    } catch {
+      provider = null;
+    }
     if (!provider) {
       // Offline fallback
       return {
@@ -215,11 +221,26 @@ Yêu cầu định dạng JSON:
 }`;
 
     try {
-      const response = await provider.completeJSON<any>([
-        { role: "user", content: prompt },
-      ]);
+      const response = await executeProviderWithPolicy(
+        ({ signal }) =>
+          provider.generateJSON<any>(
+            [{ role: "user", content: prompt }],
+            { model: "fast", temperature: 0.2, signal }
+          ),
+        {
+          maxAttempts: 2,
+          attemptTimeoutMs: 30000,
+          maxTotalDurationMs: 45000,
+          metadata: {
+            featureId: "course.lesson.transcript",
+            provider: provider.id,
+            model: "fast",
+            operation: "generateAITranscriptFallback",
+          },
+        }
+      );
 
-      const data = response.data;
+      const data = response?.data && typeof response.data === "object" ? response.data : {};
       return {
         status: "ready",
         language: data.language || "vi",

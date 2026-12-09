@@ -1,8 +1,15 @@
 const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
-const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
+const { AuthMiddleware } = require("../middlewares/auth.middleware");
+const { aiTextLimiter } = require("../middlewares/aiRateLimit.middleware");
 const { EditingWorkflow, aiFeatureRegistry } = require("../ai");
+const {
+  AI_INPUT_LIMITS,
+  validateRequiredString,
+  validateOptionalString,
+  verifyPostOwnership,
+} = require("../utils/aiInputValidation");
 
 // =============================================================================
 //  EDITOR CONTROLLER
@@ -28,10 +35,40 @@ class EditorController extends Controller {
    * with the given context parameters.
    */
   handleAction = asyncHandler(async (req, res) => {
-    const { action, context } = req.body;
+    const { action, context } = req.body || {};
 
-    if (!action || !action.trim()) {
-      return res.status(400).json({ error: "action (actionId) is required" });
+    const actionErr = validateRequiredString(action, "action", 120);
+    if (actionErr) {
+      return res.status(400).json({ error: actionErr });
+    }
+
+    if (context !== undefined && (typeof context !== "object" || context === null || Array.isArray(context))) {
+      return res.status(400).json({ error: "context must be an object" });
+    }
+
+    if (context) {
+      const textFieldErrors = [
+        validateOptionalString(context.selectedText, "context.selectedText", AI_INPUT_LIMITS.LONG_TEXT),
+        validateOptionalString(context.fullArticle, "context.fullArticle", AI_INPUT_LIMITS.DOCUMENT_TEXT),
+        validateOptionalString(context.articleContent, "context.articleContent", AI_INPUT_LIMITS.DOCUMENT_TEXT),
+        validateOptionalString(context.content, "context.content", AI_INPUT_LIMITS.DOCUMENT_TEXT),
+        validateOptionalString(context.surroundingText, "context.surroundingText", AI_INPUT_LIMITS.LONG_TEXT),
+        validateOptionalString(context.instructions, "context.instructions", AI_INPUT_LIMITS.MEDIUM_TEXT),
+        validateOptionalString(context.instruction, "context.instruction", AI_INPUT_LIMITS.MEDIUM_TEXT),
+        validateOptionalString(context.title, "context.title", AI_INPUT_LIMITS.SHORT_TEXT),
+      ].filter(Boolean);
+
+      if (textFieldErrors.length > 0) {
+        return res.status(400).json({ error: textFieldErrors[0] });
+      }
+
+      const targetPostId = context.postId || context.articleId;
+      if (targetPostId) {
+        const ownership = await verifyPostOwnership(targetPostId, req.userInfo?._id);
+        if (!ownership.ok) {
+          return res.status(ownership.status).json({ error: ownership.error });
+        }
+      }
     }
 
     // Validate and resolve action against centralized aiFeatureRegistry
@@ -56,6 +93,9 @@ class EditorController extends Controller {
       "en"
     ).toLowerCase();
     const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+    const userId = req.userInfo?._id?.toString();
+    const explicitBrandVoice = req.body.brandVoice ?? context?.brandVoice;
+    const explicitBrandVoiceId = req.body.brandVoiceId ?? context?.brandVoiceId;
 
     // Execute the workflow, transferring context and feature telemetry metadata
     const result = await workflow.execute(
@@ -69,9 +109,13 @@ class EditorController extends Controller {
         },
       },
       {
+        ...(userId && { userId }),
+        ...(explicitBrandVoice !== undefined && { brandVoice: explicitBrandVoice }),
+        ...(explicitBrandVoiceId !== undefined && { brandVoiceId: explicitBrandVoiceId }),
         context: {
           language: validatedLocale,
           ...(context || {}),
+          userId,
           featureId: feature.id,
           telemetryKey: feature.telemetryKey,
         },
@@ -93,7 +137,7 @@ class EditorController extends Controller {
 
 
   initController = () => {
-    this._router.post(`${this._rootPath}/action`, OptionalAuthMiddleware, this.handleAction);
+    this._router.post(`${this._rootPath}/action`, AuthMiddleware, aiTextLimiter, this.handleAction);
   };
 }
 

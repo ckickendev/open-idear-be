@@ -21,6 +21,7 @@ import mongoose from "mongoose";
 import cloudinary from "../utils/cloudinary";
 import { imageGeneratorRegistry } from "../ai/image/imageGenerator.registry";
 import type { IllustrationPreset, ImageGenerator } from "../ai/image/imageGenerator.interface";
+import { aiConcurrencyLimiter } from "../ai/execution/concurrencyLimiter";
 
 const Asset = require("../models/asset.schema");
 const MediaAsset = require("../models/mediaAsset.schema");
@@ -34,6 +35,7 @@ export interface GenerateTechnicalIllustrationOptions {
   suggestionId?: string;
   force?: boolean;
   signal?: AbortSignal;
+  skipServiceRateLimit?: boolean;
 }
 
 export interface ImageTelemetryEvent {
@@ -314,6 +316,7 @@ export class ImageGenerationService {
       suggestionId,
       force,
       signal,
+      skipServiceRateLimit,
     } = options;
 
     if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
@@ -328,8 +331,10 @@ export class ImageGenerationService {
     const normalizedStyle = this.normalizeStyle(style);
     const validSeed = inputSeed ?? Math.floor(Math.random() * 1_000_000);
 
-    // 1. Cost Protection: Check Rate Limits
-    this.checkRateLimit(userId);
+    // 1. Cost Protection: Check Rate Limits (skip if HTTP middleware already enforced ai_image_gen bucket)
+    if (!skipServiceRateLimit) {
+      this.checkRateLimit(userId);
+    }
 
     // 2. Cost Protection: In-flight duplicate request prevention (Idempotency)
     const inFlightKey = `${userId || "anon"}:${cleanPrompt.toLowerCase()}:${normalizedStyle}:${aspectRatio}`;
@@ -375,15 +380,19 @@ export class ImageGenerationService {
         while (attempts < maxAttempts) {
           attempts++;
           try {
-            result = await activeGenerator.generate({
-              prompt: enhancedPrompt,
-              style: normalizedStyle,
-              aspectRatio,
-              seed: validSeed,
-              userId,
-              suggestionId,
-              signal,
-            });
+            result = await aiConcurrencyLimiter.runWithPermit(
+              { userId, workload: "ai_image_gen" },
+              () =>
+                activeGenerator.generate({
+                  prompt: enhancedPrompt,
+                  style: normalizedStyle,
+                  aspectRatio,
+                  seed: validSeed,
+                  userId,
+                  suggestionId,
+                  signal,
+                })
+            );
             break; // Success
           } catch (genErr: any) {
             const isTransient =

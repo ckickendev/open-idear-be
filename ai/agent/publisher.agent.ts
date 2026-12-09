@@ -27,6 +27,12 @@ export interface PublisherAgentInput {
   readonly coverImage?: string;
 }
 
+/**
+ * @deprecated Legacy PublisherAgent scaffold whose prompt file `publisher.v1.md` was never
+ * implemented. Zero production routes or workflows invoke this class.
+ * Use `PublisherOrchestrator` (`ai/publisher/publisherOrchestrator.ts`) or `PublishingEngine`
+ * (`ai/workflow/publishingEngine.ts`) instead. Kept exported for backward compatibility only.
+ */
 export class PublisherAgent extends BaseAgent<PublisherAgentInput, PublisherAgentOutput> {
   readonly name = "PublisherAgent";
   protected readonly promptName = "publisher";
@@ -34,9 +40,20 @@ export class PublisherAgent extends BaseAgent<PublisherAgentInput, PublisherAgen
   protected override readonly defaultModel = "quality";
   protected override readonly schema = PublisherAgentOutputSchema;
 
+  override async execute(
+    input: PublisherAgentInput,
+    options: Parameters<BaseAgent<PublisherAgentInput, PublisherAgentOutput>["execute"]>[1] = {}
+  ) {
+    console.warn(
+      "[PublisherAgent] @deprecated: PublisherAgent is superseded by PublisherOrchestrator and PublishingEngine; its 'publisher' template is retired."
+    );
+    return super.execute(input, options);
+  }
+
   protected override async validate(data: PublisherAgentOutput): Promise<boolean> {
     return typeof data.isReady === "boolean" && Array.isArray(data.missingFields) && typeof data.excerpt === "string";
   }
 }
 
+/** @deprecated Superseded by `PublisherOrchestrator` and `publishingEngine`. */
 export const publisherAgent = new PublisherAgent();

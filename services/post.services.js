@@ -1,10 +1,23 @@
 const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
 const { Post, Like, Series, Category, Tag, Course, PostTranslation, Comment, ArticleVersion, CollectionItem, Media } = require("../models");
-const { NotFoundException, ServerException } = require("../exceptions");
+const { NotFoundException, BadRequestException, ServerException, HttpException } = require("../exceptions");
 const { default: slugify } = require("slugify");
 const { ContentStructureService } = require("../ai/content/contentStructure.service");
 const { memoryCache } = require("../utils/cache");
+const {
+    PUBLIC_AUTHOR_SELECT,
+    isRichHtmlContent,
+    stripHtmlToPlainText,
+    calculateReadTime,
+    validateSafeImageUrl,
+    sanitizeRichContentIfHtml,
+    sanitizeAiContext,
+    normalizeSeoMetadata,
+    normalizeHeroMetadata,
+    serializePublicPost,
+    serializePublicPostList,
+} = require("../utils/articleContract");
 
 class PostService extends Service {
     async getAll(status, page = 1, limit = 20) {
@@ -21,7 +34,10 @@ class PostService extends Service {
     }
 
     async getLastestPostByUser(userId) {
-        const posts = await Post.find({ userId }).sort({ createdAt: -1 }).limit(5);
+        if (!userId) return [];
+        const posts = await Post.find({ author: userId, del_flag: 0 })
+            .sort({ createdAt: -1 })
+            .limit(5);
         return posts;
     }
 
@@ -31,11 +47,11 @@ class PostService extends Service {
         }
         try {
             const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
-            const posts = await Post.find({ author: userId })
+            const posts = await Post.find({ author: userId, del_flag: 0 })
                 .sort({ createdAt: -1 })
                 .populate('category', 'name slug')
                 .populate('tags')
-                .populate('author', 'username email avatar name')
+                .populate('author', 'username email avatar avatarUrl name')
                 .populate('image', 'url description');
 
             const returnPosts = posts.map(post => {
@@ -49,7 +65,7 @@ class PostService extends Service {
                     text: post.text,
                     author: post.author,
                     category: post.category ? post.category : { name: "Uncategorized", slug: "uncategorized" },
-                    tags: post.tags.map(tag => tag.name),
+                    tags: Array.isArray(post.tags) ? post.tags.map(tag => tag?.name || tag).filter(Boolean) : [],
                     published: post.published,
                     views: post.views,
                     likes: post.likes,
@@ -70,7 +86,103 @@ class PostService extends Service {
             console.log('error', error);
             throw new ServerException("error");
         }
+    }
 
+    /**
+     * Public author profile post listing (`GET /post/getPostByAuthorId`).
+     * Enforces `{ author: userId, published: true, del_flag: 0 }` at the database query level,
+     * overlays strictly published translations, and strips `aiContext` and `author.email`.
+     */
+    async getPublicPostsByUser(userId, locale = "en") {
+        if (!userId) {
+            throw new NotFoundException("User not found");
+        }
+        try {
+            const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
+            const posts = await Post.find({
+                author: userId,
+                published: true,
+                del_flag: 0,
+            })
+                .sort({ createdAt: -1 })
+                .populate('category', 'name slug')
+                .populate('tags')
+                .populate('author', PUBLIC_AUTHOR_SELECT)
+                .populate('image', 'url description');
+
+            const postIds = posts.map((p) => p._id).filter(Boolean);
+            const allTrans =
+                postIds.length > 0 && PostTranslation && typeof PostTranslation.find === "function"
+                    ? await PostTranslation.find({ postId: { $in: postIds } }).lean()
+                    : [];
+            const transByPostId = new Map();
+            for (const t of allTrans) {
+                const key = t.postId.toString();
+                if (!transByPostId.has(key)) transByPostId.set(key, []);
+                transByPostId.get(key).push(t);
+            }
+
+            const publicPosts = [];
+            for (const post of posts) {
+                const postTransList = transByPostId.get(post._id.toString()) || [];
+                let chosenTrans = null;
+                if (postTransList.length > 0) {
+                    const publishedTransList = postTransList.filter((t) => t.published === true);
+                    if (publishedTransList.length === 0) {
+                        continue;
+                    }
+                    // If a translation exists for validLocale and it is unpublished, do NOT fall back to unpublished root Post!
+                    const exactLocaleTrans = postTransList.find((t) => t.locale === validLocale);
+                    if (exactLocaleTrans && !exactLocaleTrans.published) {
+                        continue;
+                    }
+                    chosenTrans =
+                        publishedTransList.find((t) => t.locale === validLocale) ||
+                        publishedTransList.find((t) => t.locale === (post.defaultLocale || "en")) ||
+                        publishedTransList[0];
+                }
+
+                const mapped = {
+                    _id: post._id,
+                    title: chosenTrans ? chosenTrans.title : post.title,
+                    description: chosenTrans ? chosenTrans.description : post.description,
+                    image: post.image,
+                    slug: chosenTrans ? chosenTrans.slug : post.slug,
+                    content: chosenTrans ? chosenTrans.content : post.content,
+                    text: chosenTrans ? chosenTrans.text : post.text,
+                    author: post.author,
+                    category: post.category ? post.category : { name: "Uncategorized", slug: "uncategorized" },
+                    tags: Array.isArray(post.tags) ? post.tags.map((tag) => tag?.name || tag).filter(Boolean) : [],
+                    published: true,
+                    views: post.views,
+                    likes: post.likes,
+                    marked: post.marked,
+                    readtime: chosenTrans ? chosenTrans.readtime : post.readtime,
+                    createdAt: post.createdAt,
+                    updatedAt: post.updatedAt,
+                    contentVersion: (chosenTrans ? chosenTrans.contentVersion : post.contentVersion) || "html-v1",
+                    blocks: (chosenTrans ? chosenTrans.blocks : post.blocks) || undefined,
+                    hero: (chosenTrans ? chosenTrans.hero : post.hero) || undefined,
+                    seo: (chosenTrans ? chosenTrans.seo : post.seo) || undefined,
+                    locale: chosenTrans ? chosenTrans.locale : validLocale,
+                };
+
+                const hasImageUrl = mapped.image && typeof mapped.image === "object" && mapped.image.url;
+                if (!hasImageUrl && mapped.hero?.image?.src) {
+                    mapped.image = {
+                        url: mapped.hero.image.src,
+                        description: mapped.hero.image.alt || mapped.title || "",
+                    };
+                }
+
+                publicPosts.push(serializePublicPost(mapped));
+            }
+
+            return publicPosts;
+        } catch (error) {
+            console.log('error', error);
+            throw new ServerException("error");
+        }
     }
 
     async getSeriesByUser(id) {
@@ -78,10 +190,10 @@ class PostService extends Service {
             throw new NotFoundException("User not found");
         }
         try {
-            const series = await Series.find({ user: id })
+            const series = await Series.find({ user: id, del_flag: 0 })
                 .sort({ createdAt: -1 })
-                .populate('user', 'username name email avatar')
-                .populate('posts', 'title slug')
+                .populate('user', PUBLIC_AUTHOR_SELECT)
+                .populate({ path: 'posts', match: { published: true, del_flag: 0 }, select: 'title slug' })
                 .populate('image', 'url description');
 
             return series;
@@ -303,26 +415,59 @@ class PostService extends Service {
         const validLocale = ["en", "vi"].includes(requestedLocale) ? requestedLocale : "en";
         const title = post.title?.trim() || "Untitled";
         const slug = await this.generateUniqueSlug(title, null, validLocale);
-        const readPost = post.text ? post.text.split(" ").length / 225 : 0;
-        const readtime = Math.ceil(readPost);
+        const sanitizedContent = sanitizeRichContentIfHtml(post.content || "");
+        const plainText = (typeof post.text === "string" && post.text.trim())
+            ? post.text.trim()
+            : stripHtmlToPlainText(sanitizedContent || post.markdown || "");
+        const readtime = calculateReadTime(plainText);
 
         let contentVersion = post.contentVersion || "html-v1";
-        let blocks = post.blocks || undefined;
+        let blocks = post.blocks !== undefined ? post.blocks : undefined;
 
-        // Auto build blocks if requested or if markdown/aiContext is provided
-        if (!blocks && (post.contentVersion === "blocks-v1" || post.markdown || post.aiContext)) {
-          const markdownSource = post.markdown || post.content || "";
-          if (markdownSource.trim()) {
+        // Auto build blocks from markdown only when blocks omitted and markdown is explicitly available
+        // (never feed rich HTML with TipTap NodeViews into a markdown block parser)
+        if (!blocks && typeof post.markdown === "string" && post.markdown.trim()) {
             const struct = ContentStructureService.buildArticleStructure({
-              markdown: markdownSource,
-              growthResults: post.aiContext?.growthResults || null,
+                markdown: post.markdown,
+                growthResults: post.aiContext?.growthResults || null,
             });
             blocks = struct.blocks;
             contentVersion = "blocks-v1";
-          }
-        } else if (blocks && Array.isArray(blocks) && blocks.length > 0) {
-          contentVersion = "blocks-v1";
+        } else if (!blocks && post.contentVersion === "blocks-v1" && typeof post.content === "string" && post.content.trim() && !isRichHtmlContent(post.content)) {
+            const struct = ContentStructureService.buildArticleStructure({
+                markdown: post.content,
+                growthResults: post.aiContext?.growthResults || null,
+            });
+            blocks = struct.blocks;
+            contentVersion = "blocks-v1";
+        } else if (Array.isArray(blocks) && blocks.length > 0) {
+            contentVersion = "blocks-v1";
         }
+
+        // Validate cover image & hero URLs safely without assigning URL strings to ObjectId Post.image
+        const heroMeta = normalizeHeroMetadata(post.hero, post.image, title);
+        let heroObj = heroMeta.heroObj;
+        let mediaId = heroMeta.mediaObjectId || undefined;
+        if (mediaId && (!heroObj?.image?.src)) {
+            const mediaDoc = await Media.findById(mediaId).select("url").lean();
+            if (mediaDoc?.url) {
+                heroObj = {
+                    ...(heroObj || { title }),
+                    image: {
+                        src: mediaDoc.url,
+                        alt: heroObj?.image?.alt || title,
+                    },
+                };
+            }
+        }
+
+        const sanitizedAiContext = sanitizeAiContext(post.aiContext);
+        const normalizedSeo = normalizeSeoMetadata(post.seo, post.description);
+        const cleanDescription = typeof post.description === "string" ? post.description.trim() : "";
+        const cleanBackground = typeof post.background === "string"
+            ? post.background
+            : (heroMeta.background || "");
+        const cleanMarkdown = typeof post.markdown === "string" ? post.markdown : undefined;
 
         // Defensively resolve category and tags to valid ObjectIds
         const resolvedCategory = await this.resolveCategoryId(post.category);
@@ -330,55 +475,67 @@ class PostService extends Service {
 
         const postId = new mongoose.Types.ObjectId();
 
-        // 1. Create parent Post document (shared container for taxonomy, metrics, author)
-        const newPost = new Post({
+        // 1. Create parent Post document (always starts as draft: published: false)
+        const newPostDoc = {
             _id: postId,
-            title: post.title,
-            content: post.content,
-            text: post.text,
+            title,
+            slug,
+            description: cleanDescription,
+            background: cleanBackground,
+            content: sanitizedContent,
+            ...(cleanMarkdown !== undefined ? { markdown: cleanMarkdown } : {}),
+            text: plainText,
             author: post.author,
             category: resolvedCategory,
             tags: resolvedTags,
-            slug,
+            ...(mediaId ? { image: mediaId } : {}),
             published: false,
             views: 0,
             likes: [],
             marked: [],
             comments: [],
-            isFreePreview: post.isFreePreview || false,
+            isFreePreview: Boolean(post.isFreePreview),
             lessonType: post.lessonType || "text",
             mediaContent: post.mediaContent || null,
             del_flag: 0,
             readtime,
             contentVersion,
-            blocks,
-            hero: post.hero || undefined,
-            aiContext: post.aiContext || undefined,
-            seo: post.seo || undefined,
+            ...(blocks !== undefined ? { blocks } : {}),
+            ...(heroObj !== undefined ? { hero: heroObj } : {}),
+            ...(sanitizedAiContext !== undefined ? { aiContext: sanitizedAiContext } : {}),
+            ...(normalizedSeo !== undefined ? { seo: normalizedSeo } : {}),
             defaultLocale: validLocale,
             availableLocales: [validLocale],
-        });
-        const returnPost = await Post.create(newPost);
+        };
 
-        // 2. Create authoritative initial PostTranslation record
-        await PostTranslation.create({
-            _id: new mongoose.Types.ObjectId(),
-            postId: newPost._id,
-            locale: validLocale,
-            title,
-            slug,
-            description: (post.description || "").trim(),
-            content: post.content,
-            text: post.text,
-            contentVersion,
-            blocks,
-            hero: post.hero || undefined,
-            aiContext: post.aiContext || undefined,
-            seo: post.seo || undefined,
-            published: false,
-            publishedAt: null,
-            readtime,
-        });
+        const returnPost = await Post.create(newPostDoc);
+
+        // 2. Create authoritative initial PostTranslation record with rollback on partial failure
+        try {
+            await PostTranslation.create({
+                _id: new mongoose.Types.ObjectId(),
+                postId: returnPost._id,
+                locale: validLocale,
+                title,
+                slug,
+                description: cleanDescription,
+                background: cleanBackground,
+                content: sanitizedContent,
+                ...(cleanMarkdown !== undefined ? { markdown: cleanMarkdown } : {}),
+                text: plainText,
+                contentVersion,
+                ...(blocks !== undefined ? { blocks } : {}),
+                ...(heroObj !== undefined ? { hero: heroObj } : {}),
+                ...(sanitizedAiContext !== undefined ? { aiContext: sanitizedAiContext } : {}),
+                ...(normalizedSeo !== undefined ? { seo: normalizedSeo } : {}),
+                published: false,
+                publishedAt: null,
+                readtime,
+            });
+        } catch (transError) {
+            await Post.findByIdAndDelete(returnPost._id).catch(() => {});
+            throw transError;
+        }
 
         // Invalidate partitioned caches
         memoryCache.invalidate('hot_posts_');
@@ -429,11 +586,18 @@ class PostService extends Service {
             postObj.background = translation.background || postObj.background || (postObj.hero?.background || translation.hero?.background || "");
             postObj.content = translation.content;
             postObj.text = translation.text;
-            postObj.markdown = translation.markdown || (translation.content && /#{1,6}\s+/.test(translation.content) ? translation.content : undefined);
+            postObj.markdown =
+                translation.markdown ||
+                (translation.content && !isRichHtmlContent(translation.content) && /^\s*#{1,6}\s+/m.test(translation.content)
+                    ? translation.content
+                    : postObj.markdown);
             postObj.contentVersion = translation.contentVersion;
             postObj.blocks = translation.blocks;
-            postObj.hero = translation.hero;
-            postObj.seo = translation.seo;
+            postObj.hero = translation.hero || postObj.hero;
+            if (translation.aiContext !== undefined) {
+                postObj.aiContext = translation.aiContext;
+            }
+            postObj.seo = translation.seo || postObj.seo;
             postObj.published = translation.published;
             postObj.readtime = translation.readtime;
             postObj.currentVersionId = translation.currentVersionId || (translation.locale === (post.defaultLocale || "en") ? postObj.currentVersionId : null);
@@ -470,11 +634,113 @@ class PostService extends Service {
         return postObj;
     }
 
+    /**
+     * Public post lookup by ID (`GET /post/getPostByID/:id`).
+     * Enforces `{ _id: postId, published: true, del_flag: 0 }` at the database query level,
+     * overlays strictly published translations, and strips all private fields.
+     */
+    async getPublicPostById(postId, requestedLocale = null) {
+        const cleanId = typeof postId === "string" ? postId.trim() : String(postId || "").trim();
+        if (!cleanId || !mongoose.Types.ObjectId.isValid(cleanId) || !/^[0-9a-fA-F]{24}$/.test(cleanId)) {
+            return null;
+        }
+
+        const post = await Post.findOne({
+            _id: cleanId,
+            published: true,
+            del_flag: 0,
+        })
+            .populate('category', "name slug")
+            .populate('author', PUBLIC_AUTHOR_SELECT)
+            .populate('tags', 'name')
+            .populate('image', 'url description')
+            .populate('mediaContent', 'url type description')
+            .populate('currentVersionId', 'version changelog source createdAt');
+
+        if (!post) {
+            return null;
+        }
+
+        const postObj = post.toObject ? post.toObject() : { ...post };
+        const allTranslations = await PostTranslation.find({ postId: post._id }).lean();
+
+        let translation = null;
+        if (allTranslations.length > 0) {
+            const publishedTranslations = allTranslations.filter((t) => t.published === true);
+            if (publishedTranslations.length === 0) {
+                return null;
+            }
+            if (requestedLocale && ["en", "vi"].includes(requestedLocale)) {
+                translation = publishedTranslations.find((t) => t.locale === requestedLocale) || null;
+            }
+            if (!translation) {
+                translation =
+                    publishedTranslations.find((t) => t.locale === (post.defaultLocale || "en")) ||
+                    publishedTranslations[0];
+            }
+
+            postObj.title = translation.title;
+            postObj.slug = translation.slug;
+            postObj.description = translation.description;
+            postObj.background =
+                translation.background ||
+                postObj.background ||
+                postObj.hero?.background ||
+                translation.hero?.background ||
+                "";
+            postObj.content = translation.content;
+            postObj.text = translation.text;
+            if (translation.markdown !== undefined) {
+                postObj.markdown = translation.markdown;
+            }
+            postObj.contentVersion = translation.contentVersion;
+            postObj.blocks = translation.blocks;
+            postObj.hero = translation.hero;
+            postObj.seo = translation.seo;
+            postObj.published = true;
+            postObj.readtime = translation.readtime;
+            postObj.currentVersionId =
+                translation.currentVersionId ||
+                (translation.locale === (post.defaultLocale || "en") ? postObj.currentVersionId : null);
+            postObj.activeLocale = translation.locale;
+            postObj.translation = translation;
+            postObj.translations = publishedTranslations.map((t) => ({
+                locale: t.locale,
+                slug: t.slug,
+                published: true,
+            }));
+            postObj.availableLocales = publishedTranslations.map((t) => t.locale);
+            postObj.alternateUrls = {};
+            for (const t of publishedTranslations) {
+                postObj.alternateUrls[t.locale] =
+                    t.locale === "vi" ? `/vi/post/${t.slug}` : `/post/${t.slug}`;
+            }
+        } else {
+            postObj.background = postObj.background || postObj.hero?.background || "";
+            postObj.activeLocale = postObj.defaultLocale || "en";
+            postObj.availableLocales = postObj.availableLocales || ["en"];
+            postObj.alternateUrls = { en: `/post/${postObj.slug}` };
+        }
+
+        if (!postObj.image && (postObj.hero?.image?.src || translation?.hero?.image?.src)) {
+            postObj.image = {
+                url: postObj.hero?.image?.src || translation?.hero?.image?.src,
+                description:
+                    postObj.hero?.image?.alt ||
+                    translation?.hero?.image?.alt ||
+                    postObj.title ||
+                    "",
+            };
+        }
+
+        return serializePublicPost(postObj);
+    }
+
     async getPostBySlug(slug, requestedLocale = null) {
         let translation = null;
         const validLocale = requestedLocale && ["en", "vi"].includes(requestedLocale) ? requestedLocale : null;
 
-        // 1. First, search in PostTranslation
+        // 1. First, search in PostTranslation (strictly published: true)
         if (validLocale) {
             translation = await PostTranslation.findOne({ slug: slug, locale: validLocale, published: true }).lean();
         }
@@ -484,24 +750,31 @@ class PostService extends Service {
 
         let post = null;
         if (translation) {
-            post = await Post.findOne({ _id: translation.postId, del_flag: 0 })
+            post = await Post.findOne({ _id: translation.postId, published: true, del_flag: 0 })
                 .populate('category', "name slug")
-                .populate('author', 'username email avatar')
+                .populate('author', PUBLIC_AUTHOR_SELECT)
                 .populate('tags', 'name')
                 .populate('image', 'url description')
                 .populate('mediaContent', 'url type description')
                 .populate('currentVersionId', 'version changelog source createdAt');
         }
 
-        // 2. Fallback to legacy Post document lookup (for unmigrated records)
-        if (!post) {
-            post = await Post.findOne({ slug: slug, published: true, del_flag: 0 })
+        // 2. Fallback to legacy Post document lookup ONLY for unmigrated records (0 PostTranslation docs)
+        if (!post && !translation) {
+            const candidate = await Post.findOne({ slug: slug, published: true, del_flag: 0 })
                 .populate('category', "name slug")
-                .populate('author', 'username email avatar')
+                .populate('author', PUBLIC_AUTHOR_SELECT)
                 .populate('tags', 'name')
                 .populate('image', 'url description')
                 .populate('mediaContent', 'url type description')
                 .populate('currentVersionId', 'version changelog source createdAt');
+
+            if (candidate) {
+                const transCount = await PostTranslation.countDocuments({ postId: candidate._id });
+                if (transCount === 0) {
+                    post = candidate;
+                }
+            }
         }
 
         if (!post) {
@@ -517,6 +790,9 @@ class PostService extends Service {
             postObj.background = translation.background || postObj.background || (postObj.hero?.background || translation.hero?.background || "");
             postObj.content = translation.content;
             postObj.text = translation.text;
+            if (translation.markdown !== undefined) {
+                postObj.markdown = translation.markdown;
+            }
             postObj.contentVersion = translation.contentVersion;
             postObj.blocks = translation.blocks;
             postObj.hero = translation.hero;
@@ -548,7 +824,7 @@ class PostService extends Service {
             };
         }
 
-        return postObj;
+        return serializePublicPost(postObj);
     }
 
     async getPostToEdit(postId, requestedLocale = null) {
@@ -664,7 +940,7 @@ class PostService extends Service {
             .sort({ createdAt: -1 })
             .limit(8)
             .populate('category', "name slug")
-            .populate('author', 'username email avatar')
+            .populate('author', PUBLIC_AUTHOR_SELECT)
             .populate('tags', 'name')
             .populate('image', 'url description');
 
@@ -677,58 +953,113 @@ class PostService extends Service {
         }, []);
 
         const localizedPosts = await this.overlayTranslations(posts, validLocale);
-        return { categories, posts: localizedPosts };
+        return { categories, posts: serializePublicPostList(localizedPosts) };
     }
 
     async updatePost(postId, post, locale = "en") {
         const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
-        const readPost = post.text ? post.text.split(" ").length / 225 : 0;
-        const readtime = Math.ceil(readPost);
 
         const existingPost = await Post.findById(postId);
         if (!existingPost) {
             throw new NotFoundException("Post not found");
         }
 
-        // Look for existing translation or generate slug
+        // Look for existing translation or preserve slug when title is omitted/unchanged
         const existingTranslation = await PostTranslation.findOne({ postId, locale: validLocale });
-        let slug = existingTranslation?.slug || (validLocale === (existingPost.defaultLocale || "en") ? existingPost.slug : null);
+        const fallbackTitle =
+            post.title !== undefined
+                ? (post.title || "").trim()
+                : (existingTranslation?.title || existingPost.title || "");
 
-        if (post.title && (post.title.trim() !== (existingTranslation?.title || existingPost.title) || !slug)) {
-            slug = await this.generateUniqueSlug(post.title.trim(), postId, validLocale);
+        let slug = existingTranslation?.slug || (validLocale === (existingPost.defaultLocale || "en") ? existingPost.slug : null);
+        if (post.title !== undefined && ((post.title || "").trim() !== (existingTranslation?.title || existingPost.title || "") || !slug)) {
+            slug = await this.generateUniqueSlug(fallbackTitle || "Untitled", postId, validLocale);
+        } else if (!slug) {
+            slug = await this.generateUniqueSlug(fallbackTitle || "Untitled", postId, validLocale);
         }
 
-        const updateObj = {
-            title: post.title,
-            content: post.content,
-            text: post.text,
-            readtime,
-            slug,
-        };
+        const updateObj = { slug };
+
+        if (post.title !== undefined) {
+            updateObj.title = post.title;
+        } else if (!existingTranslation) {
+            updateObj.title = existingPost.title;
+        }
+
+        if (post.content !== undefined) {
+            updateObj.content = sanitizeRichContentIfHtml(post.content);
+        } else if (!existingTranslation && existingPost.content !== undefined) {
+            updateObj.content = sanitizeRichContentIfHtml(existingPost.content);
+        }
+
+        if (post.text !== undefined) {
+            updateObj.text = post.text;
+            updateObj.readtime = calculateReadTime(post.text);
+        } else if (post.content !== undefined) {
+            const derivedText = stripHtmlToPlainText(updateObj.content);
+            updateObj.text = derivedText;
+            updateObj.readtime = calculateReadTime(derivedText);
+        } else if (!existingTranslation) {
+            updateObj.text = existingPost.text || "";
+            updateObj.readtime = existingPost.readtime || 0;
+        }
 
         if (post.description !== undefined) updateObj.description = (post.description || "").trim();
-        if (post.background !== undefined) updateObj.background = post.background;
+        if (post.background !== undefined) updateObj.background = post.background || "";
         if (post.markdown !== undefined) updateObj.markdown = post.markdown;
-        if (post.contentVersion) updateObj.contentVersion = post.contentVersion;
+        if (post.contentVersion !== undefined) updateObj.contentVersion = post.contentVersion;
         if (post.blocks !== undefined) updateObj.blocks = post.blocks;
-        if (post.hero !== undefined) updateObj.hero = post.hero;
-        if (post.aiContext !== undefined) updateObj.aiContext = post.aiContext;
-        if (post.seo !== undefined) updateObj.seo = post.seo;
 
-        // Auto build blocks if requested or if markdown/aiContext is supplied and blocks missing
-        if (!updateObj.blocks && (post.contentVersion === "blocks-v1" || post.markdown || (post.aiContext && post.contentVersion === "blocks-v1"))) {
-          const markdownSource = post.markdown || post.content || "";
-          if (markdownSource.trim()) {
+        // Validate & normalize cover image / hero metadata safely
+        const heroMeta = normalizeHeroMetadata(post.hero, post.image, fallbackTitle);
+        if (heroMeta.hasUpdates) {
+            if (heroMeta.mediaObjectId && (!heroMeta.heroObj?.image?.src)) {
+                const mediaDoc = await Media.findById(heroMeta.mediaObjectId).select("url").lean();
+                if (mediaDoc?.url) {
+                    heroMeta.heroObj = {
+                        ...(heroMeta.heroObj || { title: fallbackTitle }),
+                        image: {
+                            src: mediaDoc.url,
+                            alt: heroMeta.heroObj?.image?.alt || fallbackTitle,
+                        },
+                    };
+                }
+            }
+            if (heroMeta.heroObj !== undefined) {
+                updateObj.hero = heroMeta.heroObj;
+            }
+            if (heroMeta.background !== undefined && post.background === undefined) {
+                updateObj.background = heroMeta.background;
+            }
+        }
+
+        if (post.aiContext !== undefined) {
+            const sanitized = sanitizeAiContext(post.aiContext);
+            if (sanitized !== undefined) updateObj.aiContext = sanitized;
+        }
+
+        if (post.seo !== undefined) {
+            const normalizedSeo = normalizeSeoMetadata(post.seo, post.description);
+            if (normalizedSeo !== undefined) updateObj.seo = normalizedSeo;
+        }
+
+        // Preserve authoritative rich HTML: never rebuild blocks from lossy regex markdown over edited HTML.
+        // Only build blocks from explicit markdown when caller did not supply blocks and content is not rich HTML.
+        if (
+            updateObj.blocks === undefined &&
+            typeof post.markdown === "string" &&
+            post.markdown.trim() &&
+            !isRichHtmlContent(post.content)
+        ) {
             const struct = ContentStructureService.buildArticleStructure({
-              markdown: markdownSource,
-              growthResults: post.aiContext?.growthResults || null,
+                markdown: post.markdown,
+                growthResults: updateObj.aiContext?.growthResults || existingTranslation?.aiContext?.growthResults || null,
             });
             updateObj.blocks = struct.blocks;
             updateObj.contentVersion = "blocks-v1";
-          }
         }
 
-        // 1. Authoritative write to PostTranslation
+        // 1. Authoritative upsert to PostTranslation (never mutates published on generic update)
         const updatedTranslation = await PostTranslation.findOneAndUpdate(
             { postId, locale: validLocale },
             {
@@ -737,39 +1068,60 @@ class PostService extends Service {
                     postId,
                     locale: validLocale,
                 },
+                $setOnInsert: {
+                    published: false,
+                    publishedAt: null,
+                },
             },
             { upsert: true, new: true }
         );
 
-        // 2. Ensure availableLocales contains validLocale on Post
+        // 2. Ensure availableLocales contains validLocale on Post (never mutate published/author/del_flag)
         const postUpdate = {
             $addToSet: { availableLocales: validLocale },
         };
+        const parentSet = {};
 
-        // If updating the default locale, mirror title/slug/readtime to root Post for legacy callers
-        if (validLocale === (existingPost.defaultLocale || "en") || !existingPost.slug) {
-            postUpdate.$set = {
-                title: updateObj.title,
-                content: updateObj.content,
-                text: updateObj.text,
-                readtime,
-                slug,
-                ...(updateObj.description !== undefined ? { description: updateObj.description } : {}),
-                ...(updateObj.background !== undefined ? { background: updateObj.background } : {}),
-                ...(updateObj.markdown ? { markdown: updateObj.markdown } : {}),
-                ...(updateObj.blocks ? { blocks: updateObj.blocks } : {}),
-                ...(updateObj.hero ? { hero: updateObj.hero } : {}),
-                ...(updateObj.seo ? { seo: updateObj.seo } : {}),
-            };
-        }
-
+        // Shared taxonomy & cover fields
         if (post.category !== undefined) {
-            postUpdate.$set = postUpdate.$set || {};
-            postUpdate.$set.category = await this.resolveCategoryId(post.category);
+            parentSet.category = await this.resolveCategoryId(post.category);
         }
         if (post.tags !== undefined) {
-            postUpdate.$set = postUpdate.$set || {};
-            postUpdate.$set.tags = await this.resolveTagIds(post.tags);
+            parentSet.tags = await this.resolveTagIds(post.tags);
+        }
+        if (heroMeta.clearImage) {
+            parentSet.image = null;
+            if (heroMeta.heroObj !== undefined) {
+                parentSet.hero = heroMeta.heroObj;
+            }
+        } else if (heroMeta.mediaObjectId) {
+            parentSet.image = heroMeta.mediaObjectId;
+            if (heroMeta.heroObj !== undefined) {
+                parentSet.hero = heroMeta.heroObj;
+            }
+        } else if (heroMeta.heroObj !== undefined) {
+            parentSet.hero = heroMeta.heroObj;
+        }
+
+        // If updating the default locale, mirror localized fields to root Post for legacy callers
+        if (validLocale === (existingPost.defaultLocale || "en") || !existingPost.slug) {
+            if (updateObj.title !== undefined) parentSet.title = updateObj.title;
+            if (updateObj.content !== undefined) parentSet.content = updateObj.content;
+            if (updateObj.text !== undefined) parentSet.text = updateObj.text;
+            if (updateObj.readtime !== undefined) parentSet.readtime = updateObj.readtime;
+            if (slug) parentSet.slug = slug;
+            if (updateObj.description !== undefined) parentSet.description = updateObj.description;
+            if (updateObj.background !== undefined) parentSet.background = updateObj.background;
+            if (updateObj.markdown !== undefined) parentSet.markdown = updateObj.markdown;
+            if (updateObj.contentVersion !== undefined) parentSet.contentVersion = updateObj.contentVersion;
+            if (updateObj.blocks !== undefined) parentSet.blocks = updateObj.blocks;
+            if (updateObj.hero !== undefined) parentSet.hero = updateObj.hero;
+            if (updateObj.aiContext !== undefined) parentSet.aiContext = updateObj.aiContext;
+            if (updateObj.seo !== undefined) parentSet.seo = updateObj.seo;
+        }
+
+        if (Object.keys(parentSet).length > 0) {
+            postUpdate.$set = parentSet;
         }
 
         const updatedPost = await Post.findByIdAndUpdate(postId, postUpdate, { new: true });
@@ -781,9 +1133,14 @@ class PostService extends Service {
         const resultObj = updatedPost.toObject ? updatedPost.toObject() : { ...updatedPost };
         resultObj.title = updatedTranslation.title;
         resultObj.slug = updatedTranslation.slug;
+        resultObj.description = updatedTranslation.description;
         resultObj.content = updatedTranslation.content;
+        resultObj.markdown = updatedTranslation.markdown;
         resultObj.text = updatedTranslation.text;
         resultObj.blocks = updatedTranslation.blocks;
+        resultObj.hero = updatedTranslation.hero;
+        resultObj.seo = updatedTranslation.seo;
+        resultObj.aiContext = updatedTranslation.aiContext;
         resultObj.activeLocale = validLocale;
         resultObj.translation = updatedTranslation;
 
@@ -791,53 +1148,93 @@ class PostService extends Service {
     }
 
     async updateStatusPost(postId, published, locale = null) {
+        const isPub = Boolean(published);
+        const transSet = isPub
+            ? { published: true, publishedAt: new Date() }
+            : { published: false };
+        let updatedPost;
+
         if (locale && ["en", "vi"].includes(locale)) {
             // Update specific translation status
             await PostTranslation.findOneAndUpdate(
                 { postId, locale },
-                { $set: { published: Boolean(published) } }
+                { $set: transSet }
             );
             // Recompute aggregate Post.published
             const hasPublishedTranslation = await PostTranslation.countDocuments({
                 postId,
                 published: true,
             });
-            await Post.findByIdAndUpdate(postId, {
+            updatedPost = await Post.findByIdAndUpdate(postId, {
                 published: hasPublishedTranslation > 0,
             }, { new: true });
         } else {
             // Update all translations and parent Post
             await PostTranslation.updateMany(
                 { postId },
-                { $set: { published: Boolean(published) } }
+                { $set: transSet }
             );
-            await Post.findByIdAndUpdate(postId, {
-                published: Boolean(published),
+            updatedPost = await Post.findByIdAndUpdate(postId, {
+                published: isPub,
             }, { new: true });
         }
         memoryCache.invalidate('hot_posts_');
         memoryCache.invalidate('hot_posts_en');
         memoryCache.invalidate('hot_posts_vi');
+        return updatedPost;
     }
 
     async getPostLikeById(userId) {
-        const likePost = await Like.find({ user: userId }).populate("post");
-        return likePost;
+        if (!userId) return [];
+        const likeRecords = await Like.find({ user: userId })
+            .populate({
+                path: "post",
+                match: { published: true, del_flag: 0 },
+                populate: [
+                    { path: "author", select: PUBLIC_AUTHOR_SELECT },
+                    { path: "category", select: "name slug" },
+                    { path: "image", select: "url description" },
+                ],
+            })
+            .lean();
+
+        return (likeRecords || [])
+            .filter(
+                (entry) =>
+                    entry &&
+                    entry.post &&
+                    entry.post.published === true &&
+                    (entry.post.del_flag === 0 || entry.post.del_flag === undefined)
+            )
+            .map((entry) => ({
+                ...entry,
+                post: serializePublicPost(entry.post),
+            }));
     }
 
     async getPostMarkedById(userId) {
-        const markedPost = await Post.find({ marked: { $in: [userId] }, published: true })
+        if (!userId) return [];
+        const markedPost = await Post.find({
+            marked: { $in: [userId] },
+            published: true,
+            del_flag: 0,
+        })
             .sort({ createdAt: -1 })
             .populate('category', "name slug")
-            .populate('author', 'username email avatar')
+            .populate('author', PUBLIC_AUTHOR_SELECT)
             .populate('tags', 'name')
             .populate('image', 'url description');
-        return markedPost;
+        return serializePublicPostList(markedPost);
     }
 
     async publicPost(postId, publicInfo, locale = "en") {
         const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
         try {
+            const existingPost = await Post.findById(postId).lean();
+            if (!existingPost) {
+                throw new NotFoundException("Post not found");
+            }
+
             if (publicInfo.series) {
                 const series = await Series.findById(publicInfo.series);
                 if (series) {
@@ -848,8 +1245,6 @@ class PostService extends Service {
                     throw new NotFoundException("Series not found");
                 }
             }
-
-            console.log('publicInfo', publicInfo);
 
             // 1. Prepare translation updates
             const transUpdate = {
@@ -862,6 +1257,10 @@ class PostService extends Service {
             if (publicInfo.background !== undefined) {
                 transUpdate.background = publicInfo.background;
                 transUpdate["hero.background"] = publicInfo.background;
+            }
+            if (publicInfo.seo !== undefined) {
+                const normalizedSeo = normalizeSeoMetadata(publicInfo.seo, publicInfo.description);
+                if (normalizedSeo !== undefined) transUpdate.seo = normalizedSeo;
             }
 
             // 2. Prepare parent Post updates
@@ -882,8 +1281,11 @@ class PostService extends Service {
                 postUpdateFields.background = publicInfo.background;
                 postUpdateFields["hero.background"] = publicInfo.background;
             }
+            if (transUpdate.seo !== undefined && validLocale === (existingPost.defaultLocale || "en")) {
+                postUpdateFields.seo = transUpdate.seo;
+            }
 
-            // Handle image updates across Media ObjectId, Media object, and URL string
+            // Handle image updates across Media ObjectId, Media object, and validated URL string
             if (publicInfo.image !== undefined) {
                 if (!publicInfo.image) {
                     postUpdateFields.image = null;
@@ -893,9 +1295,13 @@ class PostService extends Service {
                     if (publicInfo.image._id && mongoose.Types.ObjectId.isValid(publicInfo.image._id)) {
                         postUpdateFields.image = publicInfo.image._id;
                     }
-                    if (publicInfo.image.url) {
-                        postUpdateFields["hero.image.src"] = publicInfo.image.url;
-                        transUpdate["hero.image.src"] = publicInfo.image.url;
+                    if (publicInfo.image.url !== undefined) {
+                        const urlCheck = validateSafeImageUrl(publicInfo.image.url);
+                        if (!urlCheck.valid) {
+                            throw new BadRequestException(`Invalid cover image URL: ${urlCheck.error}`);
+                        }
+                        postUpdateFields["hero.image.src"] = urlCheck.value;
+                        transUpdate["hero.image.src"] = urlCheck.value;
                     }
                 } else if (mongoose.Types.ObjectId.isValid(publicInfo.image)) {
                     postUpdateFields.image = publicInfo.image;
@@ -905,29 +1311,48 @@ class PostService extends Service {
                         transUpdate["hero.image.src"] = mediaDoc.url;
                     }
                 } else if (typeof publicInfo.image === "string") {
-                    postUpdateFields["hero.image.src"] = publicInfo.image;
-                    transUpdate["hero.image.src"] = publicInfo.image;
+                    const urlCheck = validateSafeImageUrl(publicInfo.image);
+                    if (!urlCheck.valid) {
+                        throw new BadRequestException(`Invalid cover image URL: ${urlCheck.error}`);
+                    }
+                    postUpdateFields["hero.image.src"] = urlCheck.value;
+                    transUpdate["hero.image.src"] = urlCheck.value;
                 }
             }
 
-            // Update PostTranslation
+            // Upsert PostTranslation (seed baseline fields only if translation didn't exist yet)
             await PostTranslation.findOneAndUpdate(
                 { postId, locale: validLocale },
-                { $set: transUpdate },
+                {
+                    $set: transUpdate,
+                    $setOnInsert: {
+                        postId,
+                        locale: validLocale,
+                        title: existingPost.title || "Untitled",
+                        slug: existingPost.slug,
+                        content: existingPost.content || "",
+                        markdown: existingPost.markdown,
+                        text: existingPost.text || "",
+                        readtime: existingPost.readtime || 0,
+                    },
+                },
                 { upsert: true, new: true }
             );
 
             // Update parent Post
             const updatedPost = await Post.findByIdAndUpdate(postId, postUpdateFields, { new: true });
-            
+
             // Ensure ArticleVersion 1.0 snapshot exists for newly published post
             const { articleVersionService } = require("./articleVersion.services");
-            await articleVersionService.ensureInitialVersion(updatedPost);
+            await articleVersionService.ensureInitialVersion(updatedPost, validLocale);
 
             memoryCache.invalidate('hot_posts_');
             memoryCache.invalidate(`hot_posts_${validLocale}`);
             return updatedPost;
         } catch (error) {
+            if (error instanceof HttpException || (error && typeof error.status === "number" && error.status < 500)) {
+                throw error;
+            }
             console.error('Error publishing post:', error);
             throw new ServerException("Error publishing post");
         }
@@ -1171,7 +1596,9 @@ class PostService extends Service {
                 }
             }
 
-            const localizedPosts = await this.overlayTranslations(posts, validLocale);
+            const localizedPosts = serializePublicPostList(
+                await this.overlayTranslations(posts, validLocale)
+            );
             const totalPages = Math.ceil(total / limitNum) || 1;
             const result = {
                 posts: localizedPosts,
@@ -1234,11 +1661,11 @@ class PostService extends Service {
                     .sort({ createdAt: -1 })
                     .limit(8)
                     .populate('category', "name slug")
-                    .populate('author', 'username email avatar')
+                    .populate('author', PUBLIC_AUTHOR_SELECT)
                     .populate('tags', 'name')
                     .populate('image', 'url description');
                 const localizedPosts = await this.overlayTranslations(posts, validLocale);
-                return { posts: localizedPosts };
+                return { posts: serializePublicPostList(localizedPosts) };
             }
             const category = await Category.findOne({ slug: features });
             const posts = await Post.find({
@@ -1250,12 +1677,12 @@ class PostService extends Service {
                 .sort({ createdAt: -1 })
                 .limit(8)
                 .populate('category', "name slug")
-                .populate('author', 'username email avatar')
+                .populate('author', PUBLIC_AUTHOR_SELECT)
                 .populate('tags', 'name')
                 .populate('image', 'url description');
 
             const localizedPosts = await this.overlayTranslations(posts, validLocale);
-            return { posts: localizedPosts };
+            return { posts: serializePublicPostList(localizedPosts) };
         } catch (error) {
             console.log('error', error);
             throw new ServerException("error");
@@ -1278,7 +1705,7 @@ class PostService extends Service {
                 .skip((page - 1) * limit)
                 .limit(parseInt(limit))
                 .populate('category', "name slug")
-                .populate('author', 'username email avatar name')
+                .populate('author', PUBLIC_AUTHOR_SELECT)
                 .populate('tags', 'name')
                 .populate('image', 'url description');
 
@@ -1286,7 +1713,7 @@ class PostService extends Service {
             const localizedPosts = await this.overlayTranslations(posts, validLocale);
 
             return {
-                posts: localizedPosts,
+                posts: serializePublicPostList(localizedPosts),
                 countData: totalPosts
             };
         } catch (error) {
@@ -1303,12 +1730,14 @@ class PostService extends Service {
                 .skip((page - 1) * 10)
                 .limit(10)
                 .populate('category', "name slug")
-                .populate('author', 'username email avatar name')
+                .populate('author', PUBLIC_AUTHOR_SELECT)
                 .populate('tags', 'name')
                 .populate('image', 'url description');
 
+            const serialized = serializePublicPostList(likePosts);
             return {
-                likePosts,
+                posts: serialized,
+                likePosts: serialized,
             };
         } catch (error) {
             console.log('error', error);
@@ -1408,7 +1837,9 @@ class PostService extends Service {
 
             // Calculate max score for relative progress bars
             const maxScore = posts.length > 0 ? posts[0].engagementScore : 1;
-            const localizedPosts = await this.overlayTranslations(posts, validLocale);
+            const localizedPosts = serializePublicPostList(
+                await this.overlayTranslations(posts, validLocale)
+            );
 
             return {
                 posts: localizedPosts.map((p, idx) => ({
@@ -1488,7 +1919,12 @@ class PostService extends Service {
                 this.overlayTranslations(latestPostsRaw, validLocale),
             ]);
 
-            return { trending, latestPosts, popularSeries, featuredCourses };
+            return {
+                trending: serializePublicPostList(trending),
+                latestPosts: serializePublicPostList(latestPosts),
+                popularSeries,
+                featuredCourses,
+            };
         } catch (error) {
             console.error('Error fetching discovery sidebar:', error);
             throw new ServerException('Error fetching discovery sidebar data');
@@ -1538,26 +1974,28 @@ class PostService extends Service {
                 published: true
             })
                 .populate('category', 'name slug')
-                .populate('author', 'username email avatar name')
+                .populate('author', PUBLIC_AUTHOR_SELECT)
                 .populate('tags', 'name')
                 .populate('image', 'url description')
                 .lean();
 
             const parentMap = new Map(parentPosts.map(p => [p._id.toString(), p]));
-            const posts = matchingTranslations
-                .map(trans => {
-                    const parent = parentMap.get(trans.postId.toString());
-                    if (!parent) return null;
-                    return {
-                        ...parent,
-                        title: trans.title || parent.title,
-                        description: trans.description || parent.description,
-                        slug: trans.slug || parent.slug,
-                        readtime: trans.readtime || parent.readtime,
-                        locale: validLocale
-                    };
-                })
-                .filter(Boolean);
+            const posts = serializePublicPostList(
+                matchingTranslations
+                    .map(trans => {
+                        const parent = parentMap.get(trans.postId.toString());
+                        if (!parent) return null;
+                        return {
+                            ...parent,
+                            title: trans.title || parent.title,
+                            description: trans.description || parent.description,
+                            slug: trans.slug || parent.slug,
+                            readtime: trans.readtime || parent.readtime,
+                            locale: validLocale
+                        };
+                    })
+                    .filter(Boolean)
+            );
 
             const totalPages = Math.ceil(totalTrans / limitNum) || 1;
             return {

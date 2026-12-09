@@ -172,12 +172,40 @@ export const GenerateIdeasInputSchema = z.object({
 });
 export type GenerateIdeasInput = z.infer<typeof GenerateIdeasInputSchema>;
 
+export const CONTENT_BRIEF_LIMITS = {
+  MIN_TARGET_AUDIENCES: 1,
+  MAX_TARGET_AUDIENCES: 20,
+  MAX_AUDIENCE_ENTRY_LENGTH: 200,
+  MAX_TONE_LENGTH: 200,
+  MAX_LENGTH_SPEC_LENGTH: 200,
+  MAX_CATEGORY_LENGTH: 200,
+  MAX_OBJECTIVE_LENGTH: 500,
+} as const;
+
 export const ContentBriefSchema = z.object({
-  targetAudience: z.array(z.string()),
-  tone: z.string(),
-  length: z.string(),
-  category: z.string(),
-  objective: z.string(),
+  targetAudience: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1, "targetAudience entry must be a non-empty string")
+        .max(
+          CONTENT_BRIEF_LIMITS.MAX_AUDIENCE_ENTRY_LENGTH,
+          `targetAudience entry exceeds ${CONTENT_BRIEF_LIMITS.MAX_AUDIENCE_ENTRY_LENGTH} characters`
+        )
+    )
+    .min(
+      CONTENT_BRIEF_LIMITS.MIN_TARGET_AUDIENCES,
+      "targetAudience must contain at least 1 item"
+    )
+    .max(
+      CONTENT_BRIEF_LIMITS.MAX_TARGET_AUDIENCES,
+      `targetAudience exceeds maximum of ${CONTENT_BRIEF_LIMITS.MAX_TARGET_AUDIENCES} items`
+    ),
+  tone: z.string().trim().min(1).max(CONTENT_BRIEF_LIMITS.MAX_TONE_LENGTH),
+  length: z.string().trim().min(1).max(CONTENT_BRIEF_LIMITS.MAX_LENGTH_SPEC_LENGTH),
+  category: z.string().trim().min(1).max(CONTENT_BRIEF_LIMITS.MAX_CATEGORY_LENGTH),
+  objective: z.string().trim().min(1).max(CONTENT_BRIEF_LIMITS.MAX_OBJECTIVE_LENGTH),
 });
 export type ContentBrief = z.infer<typeof ContentBriefSchema>;
 

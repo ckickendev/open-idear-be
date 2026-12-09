@@ -15,6 +15,7 @@ export interface DiagramRequest {
   editorContent: string;
   diagramType: DiagramType;
   additionalInstructions?: string;
+  userId?: string;
 }
 
 export interface DiagramResult {
@@ -24,9 +25,39 @@ export interface DiagramResult {
   description: string;
 }
 
-const DiagramResultSchema = z.object({
+export const CANONICAL_DIAGRAM_TYPES = [
+  "flowchart",
+  "sequence",
+  "er",
+  "class",
+  "architecture",
+  "auto",
+] as const;
+
+const LEGACY_DIAGRAM_TYPE_ALIASES: Record<string, DiagramType> = {
+  flowchart: "flowchart",
+  sequence: "sequence",
+  sequencediagram: "sequence",
+  er: "er",
+  erdiagram: "er",
+  class: "class",
+  classdiagram: "class",
+  architecture: "architecture",
+  auto: "auto",
+};
+
+export function normalizeDiagramType(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const key = value.trim().toLowerCase();
+  return LEGACY_DIAGRAM_TYPE_ALIASES[key] ?? value.trim();
+}
+
+export const DiagramResultSchema = z.object({
   mermaidCode: z.string(),
-  diagramType: z.enum(["flowchart", "sequence", "er", "class", "architecture", "auto"]),
+  diagramType: z.preprocess(
+    normalizeDiagramType,
+    z.enum(CANONICAL_DIAGRAM_TYPES)
+  ),
   title: z.string(),
   description: z.string(),
 });
@@ -75,49 +106,30 @@ export class DiagramAgent {
       throw new Error("editorContent is required and cannot be empty.");
     }
 
-    const typeInstruction = TYPE_INSTRUCTIONS[diagramType];
+    const normalizedRequestType = normalizeDiagramType(diagramType) as DiagramType;
+    if (!TYPE_INSTRUCTIONS[normalizedRequestType]) {
+      throw new Error(
+        `Unsupported diagramType "${String(diagramType)}". Must be one of: ${CANONICAL_DIAGRAM_TYPES.join(", ")}`
+      );
+    }
 
-    const systemPrompt = `You are an expert software diagram generator specializing in Mermaid.js syntax.
-Your job is to analyze technical content and produce clean, accurate Mermaid diagram code.
-
-CRITICAL RULES:
-1. Return ONLY a valid JSON object — no markdown wrappers, no extra text.
-2. The mermaidCode field must contain ONLY pure Mermaid syntax — no backtick fences, no "mermaid" prefix.
-3. Mermaid code must be valid and renderable. Test for syntax correctness.
-4. Use descriptive, meaningful labels. Avoid generic names like "Node1".
-5. If the content is ambiguous, make reasonable engineering assumptions and proceed.
-
-FUTURE SUPPORT: This system will support PlantUML in the future. Design clean, portable diagrams.`;
-
-    const userPrompt = `Analyze the following article/editor content and generate a Mermaid diagram.
-
-DIAGRAM TYPE INSTRUCTIONS:
-${typeInstruction}
-
-${additionalInstructions ? `ADDITIONAL INSTRUCTIONS:\n${additionalInstructions}\n` : ""}
-
-EDITOR CONTENT:
----
-${editorContent.slice(0, 6000)}
----
-
-Return a JSON object with this exact schema:
-{
-  "mermaidCode": "the complete Mermaid diagram code (pure syntax only, no fences)",
-  "diagramType": "the Mermaid diagram type used (flowchart|sequenceDiagram|erDiagram|classDiagram)",
-  "title": "a short, descriptive title for this diagram (max 60 chars)",
-  "description": "1-2 sentences explaining what this diagram shows"
-}`;
+    const typeInstruction = TYPE_INSTRUCTIONS[normalizedRequestType];
 
     const facadeResult = await aiExecutionFacade.execute<DiagramResult>({
       scope: "editor",
+      promptName: "diagram",
+      promptVersion: "v1",
+      input: {
+        diagramTypeInstructions: typeInstruction,
+        additionalInstructions: additionalInstructions
+          ? `ADDITIONAL INSTRUCTIONS:\n${additionalInstructions}`
+          : "",
+        editorContent: editorContent.slice(0, 6000),
+      },
       responseFormat: "json",
       defaultModel: "fast",
       schema: DiagramResultSchema,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
+      ...(request.userId ? { userId: request.userId } : {}),
     });
 
     if (!facadeResult.success) {
@@ -135,7 +147,7 @@ Return a JSON object with this exact schema:
 
     return {
       mermaidCode: cleanCode,
-      diagramType: (parsed.diagramType as DiagramType) || diagramType,
+      diagramType: (parsed.diagramType as DiagramType) || normalizedRequestType,
       title: parsed.title || "Generated Diagram",
       description: parsed.description || "",
     };

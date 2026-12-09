@@ -51,17 +51,11 @@ import { AIError } from "./types";
 import {
   MODEL_ALIASES,
   resolveModel,
-  getModelFallbacks,
 } from "../config/models";
+import { classifyAIError } from "../execution/retryPolicy";
 
-// ─── Retry Configuration ──────────────────────────────────────────────────────
-
-const RETRY_CONFIG = {
-  maxAttempts: 3,
-  initialDelayMs: 1_000,
-  backoffMultiplier: 2,
-  jitterMs: 200,
-} as const;
+// Retry and failover governance is owned centrally by ai/execution/retryPolicy.ts.
+// GeminiProvider executes strictly 1 SDK call per invocation (zero nested retries).
 
 // ─── Token Usage Defaults ─────────────────────────────────────────────────────
 
@@ -95,55 +89,37 @@ export class GeminiProvider implements AIProvider {
   // ──────────────────────────────────────────────────────────────────────────
 
   /**
-   * Blocking text generation with automatic retry and model-level failover.
-   * The full response is buffered in memory before returning.
+   * Single-attempt blocking text generation.
+   * Retry and model failover are governed externally by ai/execution/retryPolicy.ts.
    */
   async generate(
     messages: AIMessage[],
     options: CompletionOptions = {}
   ): Promise<AICompletion> {
-    const candidateModels = getModelFallbacks(options.model);
-    let lastError: AIError | undefined;
+    options.signal?.throwIfAborted();
+    const modelId = resolveModel(options.model);
 
-    for (const modelId of candidateModels) {
-      options.signal?.throwIfAborted();
-      try {
-        return await this.withRetry(async () => {
-          options.signal?.throwIfAborted();
+    try {
+      const { model, systemInstruction, contents } =
+        this._prepareRequest(messages, options, modelId);
+      const generationConfig = this._buildGenerationConfig(options);
 
-          const { model, systemInstruction, contents } =
-            this._prepareRequest(messages, options, modelId);
-          const generationConfig = this._buildGenerationConfig(options);
+      const result = await model.generateContent({
+        contents,
+        generationConfig,
+        ...(systemInstruction ? { systemInstruction } : {}),
+      });
 
-          const result = await model.generateContent({
-            contents,
-            generationConfig,
-            ...(systemInstruction ? { systemInstruction } : {}),
-          });
+      const response = result.response;
+      const text = response.text();
 
-          const response = result.response;
-          const text = response.text();
-
-          return {
-            text,
-            usage: this._extractUsage(response.usageMetadata),
-          };
-        }, options.signal);
-      } catch (err: any) {
-        const aiError = err instanceof AIError ? err : this._normalizeError(err);
-        lastError = aiError;
-
-        if (aiError.code === "cancelled" || options.signal?.aborted) {
-          throw aiError;
-        }
-
-        console.warn(
-          `[GeminiProvider] Candidate model "${modelId}" failed (${aiError.code}: ${aiError.message}). Attempting model fallback...`
-        );
-      }
+      return {
+        text,
+        usage: this._extractUsage(response.usageMetadata),
+      };
+    } catch (err: any) {
+      throw err instanceof AIError ? err : this._normalizeError(err);
     }
-
-    throw lastError || new AIError("All candidate Gemini models failed.", "model_error", false);
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -151,14 +127,8 @@ export class GeminiProvider implements AIProvider {
   // ──────────────────────────────────────────────────────────────────────────
 
   /**
-   * Structured JSON generation.
-   *
-   * Uses responseMimeType: "application/json" so Gemini returns clean JSON
-   * without markdown code fences. Falls back to fence-stripping + JSON.parse
-   * if the raw response is not directly parseable (older model behaviour).
-   *
-   * Uses a lower default temperature (0.2) because deterministic output
-   * is more important for structured data than for prose.
+   * Single-attempt structured JSON generation.
+   * Retry, failover, and JSON self-healing are governed externally by ExecutionPipeline/retryPolicy.
    *
    * @throws {AIError} code="parse_error" if the model returns invalid JSON.
    */
@@ -166,58 +136,36 @@ export class GeminiProvider implements AIProvider {
     messages: AIMessage[],
     options: CompletionOptions = {}
   ): Promise<AIJSONResult<T>> {
-    const candidateModels = getModelFallbacks(options.model || "fast");
-    let lastError: AIError | undefined;
+    options.signal?.throwIfAborted();
+    const modelId = resolveModel(options.model || "fast");
 
-    for (const modelId of candidateModels) {
-      options.signal?.throwIfAborted();
-      try {
-        return await this.withRetry(async () => {
-          options.signal?.throwIfAborted();
+    try {
+      const { model, systemInstruction, contents } =
+        this._prepareRequest(messages, options, modelId);
 
-          const { model, systemInstruction, contents } =
-            this._prepareRequest(messages, options, modelId);
+      const generationConfig: GenerationConfig = {
+        ...this._buildGenerationConfig(options),
+        responseMimeType: "application/json",
+        temperature: options.temperature ?? 0.2,
+      };
 
-          const generationConfig: GenerationConfig = {
-            ...this._buildGenerationConfig(options),
-            // Force JSON output at the API level — no code fences, no preamble
-            responseMimeType: "application/json",
-            // Lower temperature for structured output (caller can override)
-            temperature: options.temperature ?? 0.2,
-          };
+      const result = await model.generateContent({
+        contents,
+        generationConfig,
+        ...(systemInstruction ? { systemInstruction } : {}),
+      });
 
-          const result = await model.generateContent({
-            contents,
-            generationConfig,
-            ...(systemInstruction ? { systemInstruction } : {}),
-          });
+      const response = result.response;
+      const rawText = response.text();
+      const data = this._parseJSON<T>(rawText);
 
-          const response = result.response;
-          const rawText = response.text();
-
-          const data = this._parseJSON<T>(rawText);
-
-          return {
-            data,
-            usage: this._extractUsage(response.usageMetadata),
-          };
-        }, options.signal);
-      } catch (err: any) {
-        const aiError = err instanceof AIError ? err : this._normalizeError(err);
-        lastError = aiError;
-
-        // If cancelled by caller, do NOT attempt next model fallback
-        if (aiError.code === "cancelled" || options.signal?.aborted) {
-          throw aiError;
-        }
-
-        console.warn(
-          `[GeminiProvider] Candidate model "${modelId}" failed in generateJSON (${aiError.code}: ${aiError.message}). Attempting model fallback...`
-        );
-      }
+      return {
+        data,
+        usage: this._extractUsage(response.usageMetadata),
+      };
+    } catch (err: any) {
+      throw err instanceof AIError ? err : this._normalizeError(err);
     }
-
-    throw lastError || new AIError("All candidate Gemini models failed in generateJSON.", "model_error", false);
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -225,86 +173,64 @@ export class GeminiProvider implements AIProvider {
   // ──────────────────────────────────────────────────────────────────────────
 
   /**
-   * Streaming text generation with model-level failover.
-   *
-   * Yields each text chunk as it arrives from Gemini's streaming API.
-   * The generator's return value is the final TokenUsage, available via
-   * the `yield*` delegation pattern or by manually iterating with .next().
-   *
-   * Cancellation: if options.signal is aborted, the generator throws
-   * AIError("cancelled") on the next yield boundary.
+   * Single-attempt streaming text generation for the resolved model.
+   * Pre-first-token retry/failover is governed externally by ExecutionFacade.executeStream().
+   * Never retries mid-stream after tokens have been yielded.
    */
   async *stream(
     messages: AIMessage[],
     options: CompletionOptions = {}
   ): AsyncGenerator<string, TokenUsage, undefined> {
     options.signal?.throwIfAborted();
+    const modelId = resolveModel(options.model || "default");
 
-    const candidateModels = getModelFallbacks(options.model || "default");
-    let lastError: any;
+    const { model, systemInstruction, contents } = this._prepareRequest(
+      messages,
+      options,
+      modelId
+    );
+    const generationConfig = this._buildGenerationConfig(options);
 
-    for (const modelId of candidateModels) {
-      options.signal?.throwIfAborted();
-
-      const { model, systemInstruction, contents } = this._prepareRequest(
-        messages,
-        options,
-        modelId
-      );
-      const generationConfig = this._buildGenerationConfig(options);
-
-      let streamResult;
-      try {
-        streamResult = await model.generateContentStream({
-          contents,
-          generationConfig,
-          ...(systemInstruction ? { systemInstruction } : {}),
-        });
-        // CRITICAL: Attach a catch handler immediately to prevent unhandled promise rejection
-        // if stream reading errors out before or during iteration
-        streamResult.response.catch(() => {});
-      } catch (err) {
-        const normalized = this._normalizeError(err);
-        lastError = normalized;
-        if (normalized.code === "cancelled" || options.signal?.aborted) {
-          throw normalized;
-        }
-        console.warn(`[GeminiProvider] Stream connect failed on model "${modelId}" (${normalized.message}). Trying fallback model...`);
-        continue;
-      }
-
-      try {
-        for await (const chunk of streamResult.stream) {
-          // Check for cancellation on every chunk boundary
-          if (options.signal?.aborted) {
-            throw new AIError(
-              "Stream cancelled by caller.",
-              "cancelled",
-              false,
-              options.signal.reason
-            );
-          }
-
-          const text = chunk.text();
-          if (text) {
-            yield text;
-          }
-        }
-
-        // The final response contains the aggregated usage metadata
-        try {
-          const finalResponse = await streamResult.response;
-          return this._extractUsage(finalResponse?.usageMetadata);
-        } catch {
-          return ZERO_USAGE;
-        }
-      } catch (err) {
-        if (err instanceof AIError) throw err;
-        throw this._normalizeError(err);
-      }
+    let streamResult;
+    try {
+      streamResult = await model.generateContentStream({
+        contents,
+        generationConfig,
+        ...(systemInstruction ? { systemInstruction } : {}),
+      });
+      // Prevent unhandled promise rejection if stream errors during iteration
+      streamResult.response.catch(() => {});
+    } catch (err) {
+      throw err instanceof AIError ? err : this._normalizeError(err);
     }
 
-    throw lastError || new AIError("All stream candidate models failed.", "model_error", false);
+    try {
+      for await (const chunk of streamResult.stream) {
+        if (options.signal?.aborted) {
+          throw new AIError(
+            "Stream cancelled by caller.",
+            "cancelled",
+            false,
+            options.signal.reason
+          );
+        }
+
+        const text = chunk.text();
+        if (text) {
+          yield text;
+        }
+      }
+
+      try {
+        const finalResponse = await streamResult.response;
+        return this._extractUsage(finalResponse?.usageMetadata);
+      } catch {
+        return ZERO_USAGE;
+      }
+    } catch (err) {
+      if (err instanceof AIError) throw err;
+      throw this._normalizeError(err);
+    }
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -469,176 +395,23 @@ export class GeminiProvider implements AIProvider {
    *
    * Jitter is added to each delay to reduce thundering herd under load.
    */
-  private async withRetry<T>(
-    fn: () => Promise<T>,
-    signal?: AbortSignal,
-    config = RETRY_CONFIG
-  ): Promise<T> {
-    let lastError: AIError | undefined;
-
-    for (let attempt = 1; attempt <= config.maxAttempts; attempt++) {
-      try {
-        return await fn();
-      } catch (err) {
-        const aiError = err instanceof AIError ? err : this._normalizeError(err);
-
-        if (!aiError.retryable || attempt === config.maxAttempts) {
-          throw aiError;
-        }
-
-        // Check cancellation before sleeping
-        signal?.throwIfAborted();
-
-        let delay =
-          config.initialDelayMs * config.backoffMultiplier ** (attempt - 1) +
-          Math.random() * config.jitterMs;
-
-        // If rate limited, give Gemini a reasonable backoff without exceeding request timeout
-        if (aiError.code === "rate_limited") {
-          delay = Math.max(delay, 2_000 * attempt);
-        }
-
-        await this._sleep(delay);
-        lastError = aiError;
-      }
-    }
-
-    // TypeScript: this line is unreachable but satisfies the type checker
-    throw lastError!;
-  }
-
   // ──────────────────────────────────────────────────────────────────────────
-  //  PRIVATE: Error normalization
+  //  PRIVATE: Error normalization (delegates classification to retryPolicy.ts)
   // ──────────────────────────────────────────────────────────────────────────
 
-  /**
-   * Converts any error from the Gemini SDK into a typed AIError.
-   *
-   * This is the error firewall: Gemini SDK error types never escape this method.
-   * All callers of the provider layer see only AIError.
-   *
-   * HTTP status codes are inferred from the error message when the SDK
-   * does not expose them as structured fields (SDK behaviour varies by version).
-   */
   private _normalizeError(err: unknown): AIError {
     if (err instanceof AIError) return err;
 
-    // AbortError from native fetch / AbortSignal
-    if (
-      err instanceof Error &&
-      (err.name === "AbortError" || err.name === "AbortSignalError")
-    ) {
-      return new AIError("Request was cancelled.", "cancelled", false, err);
-    }
+    const classified = classifyAIError(err);
+    const rawMessage = err instanceof Error ? err.message : "Unknown provider error";
 
-    const message =
-      err instanceof Error ? err.message : "Unknown provider error";
-    const lowerMessage = message.toLowerCase();
-
-    // Check specifically for Daily Quota / Free Tier Limit Exceeded (which cannot be fixed with a short retry)
-    const isDailyQuota =
-      lowerMessage.includes("per day") ||
-      lowerMessage.includes("daily") ||
-      lowerMessage.includes("requests per day") ||
-      lowerMessage.includes("limit exceeded on free tier");
-
-    if (isDailyQuota) {
-      return new AIError(
-        `Gemini daily quota limit exceeded for model: ${message}`,
-        "quota_exceeded",
-        false,
-        err
-      );
-    }
-
-    // Temporary rate limit (RPM/TPM)
-    if (
-      lowerMessage.includes("429") ||
-      lowerMessage.includes("quota") ||
-      lowerMessage.includes("resource_exhausted")
-    ) {
-      return new AIError(
-        "Gemini rate limit exceeded. Retrying…",
-        "rate_limited",
-        true,
-        err
-      );
-    }
-
-    // Model capacity / spikes in demand
-    if (
-      lowerMessage.includes("503") ||
-      lowerMessage.includes("high demand") ||
-      lowerMessage.includes("overloaded")
-    ) {
-      return new AIError(
-        `AI provider model overloaded: ${message}`,
-        "service_unavailable",
-        true,
-        err
-      );
-    }
-
-    // Model deprecated or not found
-    if (
-      lowerMessage.includes("404") ||
-      lowerMessage.includes("not found") ||
-      lowerMessage.includes("no longer available")
-    ) {
-      return new AIError(
-        `AI provider model not found or deprecated: ${message}`,
-        "model_error",
-        false,
-        err
-      );
-    }
-
-    if (
-      lowerMessage.includes("fetch") ||
-      lowerMessage.includes("network") ||
-      lowerMessage.includes("econnrefused") ||
-      lowerMessage.includes("enotfound")
-    ) {
-      return new AIError(
-        "Network error contacting the AI provider.",
-        "network",
-        true,
-        err
-      );
-    }
-
-    if (lowerMessage.includes("timeout") || lowerMessage.includes("deadline")) {
-      return new AIError(
-        "AI provider request timed out.",
-        "timeout",
-        true,
-        err
-      );
-    }
-
-    if (lowerMessage.includes("400") || lowerMessage.includes("invalid")) {
-      return new AIError(
-        `Invalid request to AI provider: ${message}`,
-        "model_error",
-        false,
-        err
-      );
-    }
-
-    // All other errors: treat as model errors (not retryable by default)
     return new AIError(
-      `AI provider error: ${message}`,
-      "model_error",
-      false,
-      err
+      rawMessage,
+      classified.code,
+      classified.retryable,
+      err,
+      classified.retryAfterMs,
+      classified.statusCode
     );
-  }
-
-  // ──────────────────────────────────────────────────────────────────────────
-  //  PRIVATE: Utilities
-  // ──────────────────────────────────────────────────────────────────────────
-
-  private _sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }

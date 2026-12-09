@@ -1,15 +1,19 @@
 import type { ExecutionResult } from "./types";
 import { ExecutionPipeline } from "./pipeline";
-import { MetricsMiddleware, TelemetryLoggingMiddleware, JsonSelfHealingMiddleware, RateLimiterMiddleware } from "./middleware";
+import { MetricsMiddleware, TelemetryLoggingMiddleware, JsonSelfHealingMiddleware } from "./middleware";
 import { aiConfigCenter, type AIConfigScope } from "../config";
 import { policyRegistry } from "./policy";
 import { ExecutionContextContainer } from "./context";
-import { promptRegistry, PromptBuilder } from "../prompt";
+import { promptRegistry, PromptBuilder, type ValidatedPromptMetadata } from "../prompt";
+import { BrandVoiceService, type BrandVoiceProfile } from "../brand-voice";
 import { AIContextCollector, type AIContext } from "../context";
 import { providerRegistry } from "../provider";
 import { aiLogger } from "../telemetry";
 import { aiFeatureRegistry, type AIFeatureId } from "../feature";
-import type { AIMessage, TokenUsage } from "../provider/types";
+import { AIError, type AIMessage, type TokenUsage } from "../provider/types";
+import { getModelFallbacks, resolveModel } from "../config/models";
+import { classifyAIError, executeWithRetryPolicy } from "./retryPolicy";
+import { aiConcurrencyLimiter, type AIConcurrencyLimiter, type ConcurrencyPermit } from "./concurrencyLimiter";
 import type { ZodSchema } from "zod";
 import { v4 as uuidv4 } from "uuid";
 
@@ -19,7 +23,6 @@ import { v4 as uuidv4 } from "uuid";
  */
 export class ExecutionFacade {
   private readonly defaultPipeline = new ExecutionPipeline()
-    .use(new RateLimiterMiddleware())
     .use(new MetricsMiddleware())
     .use(new JsonSelfHealingMiddleware())
     .use(new TelemetryLoggingMiddleware());
@@ -53,6 +56,8 @@ export class ExecutionFacade {
     readonly tools?: string[];
     readonly featureId?: AIFeatureId | string;
     readonly userId?: string;
+    readonly brandVoice?: Partial<BrandVoiceProfile>;
+    readonly brandVoiceId?: string;
   }): Promise<ExecutionResult<T>> {
     const resolvedScope: AIConfigScope =
       params.scope ||
@@ -62,12 +67,29 @@ export class ExecutionFacade {
     const config = aiConfigCenter.get(resolvedScope);
     const policy = policyRegistry.get(resolvedScope);
 
+    // Resolve explicit BrandVoice ONLY when caller explicitly supplies brandVoice or brandVoiceId
+    const explicitBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: params.userId,
+      brandVoice: params.brandVoice,
+      brandVoiceId: params.brandVoiceId,
+    });
+    const brandVoiceInstructions = explicitBrandVoice
+      ? BrandVoiceService.formatPromptInstructions(explicitBrandVoice)
+      : "";
+
     let messages: AIMessage[];
     let promptVersion = params.promptVersion || "";
+    let validatedMeta: ValidatedPromptMetadata = {};
 
     if (params.promptName) {
       promptVersion = params.promptVersion || promptRegistry.getActiveVersion(params.promptName);
       const promptDef = await promptRegistry.get(params.promptName, promptVersion);
+
+      validatedMeta = promptRegistry.validateMetadata(promptDef);
+      const hasNamedTemplate = Boolean(promptDef.name);
+      const validatedVars = hasNamedTemplate
+        ? promptRegistry.validateVariables(promptDef, params.input || {})
+        : (params.input || {});
 
       const contextObj = new AIContextCollector()
         .fromObject(params.context || {})
@@ -79,17 +101,34 @@ export class ExecutionFacade {
         .context(contextMarkdown)
         .userInput(promptDef.user);
 
-      if (promptDef.metadata?.constraints) {
-        builder.constraint(promptDef.metadata.constraints);
+      if (validatedMeta.constraints) {
+        builder.constraint(validatedMeta.constraints);
+      }
+      if (brandVoiceInstructions) {
+        builder.constraint(brandVoiceInstructions);
       }
 
-      const { system, user } = builder.build(params.input || {});
+      const { system, user } = builder.build(validatedVars, {
+        strict: hasNamedTemplate,
+        rejectDoubleBraces: hasNamedTemplate,
+      });
       messages = [
         { role: "system" as const, content: system },
         { role: "user" as const, content: user },
       ];
     } else if (params.messages) {
-      messages = params.messages;
+      if (brandVoiceInstructions) {
+        const hasSystem = params.messages.some((m) => m.role === "system");
+        messages = hasSystem
+          ? params.messages.map((m) =>
+              m.role === "system" && typeof m.content === "string"
+                ? { ...m, content: `${m.content}\n\n${brandVoiceInstructions}` }
+                : m
+            )
+          : [{ role: "system" as const, content: brandVoiceInstructions }, ...params.messages];
+      } else {
+        messages = params.messages;
+      }
     } else {
       throw new Error("Either promptName or messages must be provided to execute.");
     }
@@ -112,13 +151,22 @@ export class ExecutionFacade {
       throw new Error(`[PolicyViolation] Streaming is disabled by policy "${policy.name}" for scope "${params.scope}".`);
     }
 
-    const resolvedTemperature = params.temperatureOverride !== undefined
-      ? params.temperatureOverride
-      : (policy.temperatureOverride !== undefined ? policy.temperatureOverride : config.temperature);
+    // Precedence: explicit caller override -> validated prompt frontmatter -> policy -> config default
+    const resolvedTemperature =
+      params.temperatureOverride !== undefined
+        ? params.temperatureOverride
+        : validatedMeta.temperature !== undefined
+          ? validatedMeta.temperature
+          : policy.temperatureOverride !== undefined
+            ? policy.temperatureOverride
+            : config.temperature;
 
-    const resolvedMaxTokens = params.maxTokensOverride !== undefined
-      ? params.maxTokensOverride
-      : config.maxTokens;
+    const resolvedMaxTokens =
+      params.maxTokensOverride !== undefined
+        ? params.maxTokensOverride
+        : validatedMeta.maxTokens !== undefined
+          ? validatedMeta.maxTokens
+          : config.maxTokens;
 
     // Resolve feature metadata if featureId is provided
     const featureDef = params.featureId ? aiFeatureRegistry.find(params.featureId) : undefined;
@@ -158,7 +206,11 @@ export class ExecutionFacade {
 
   /**
    * Executes requests as a stream, yielding string chunks.
-   * Telemetry logs are dispatched cleanly on complete or error lifecycle states.
+   * - Applies timeout and AbortSignal cancellation controls.
+   * - Allows bounded pre-first-token retry (max 2 attempts) and at most 1 eligible
+   *   model failover BEFORE any content is delivered to the client.
+   * - NEVER retries or fails over after the first token has been yielded (zero duplicate tokens).
+   * - Cleans up timers, abort listeners, and underlying generator in finally.
    */
   async *executeStream(params: {
     readonly scope: AIConfigScope;
@@ -170,20 +222,46 @@ export class ExecutionFacade {
     readonly modelOverride?: string;
     readonly temperatureOverride?: number;
     readonly maxTokensOverride?: number;
+    readonly timeoutMsOverride?: number;
     readonly signal?: AbortSignal;
     readonly featureId?: AIFeatureId | string;
     readonly userId?: string;
+    readonly brandVoice?: Partial<BrandVoiceProfile>;
+    readonly brandVoiceId?: string;
+    readonly concurrencyLimiter?: AIConcurrencyLimiter;
   }): AsyncGenerator<string, TokenUsage, undefined> {
+    const executionId = uuidv4();
     const config = aiConfigCenter.get(params.scope);
+    const policy = policyRegistry.get(params.scope);
     const provider = providerRegistry.getDefault();
     const startTime = Date.now();
+    const streamTimeoutMs = params.timeoutMsOverride ?? policy.timeoutMs ?? 120_000;
+
+    if (params.signal?.aborted) {
+      throw new AIError("Stream cancelled by caller.", "cancelled", false, params.signal.reason);
+    }
 
     const featureDef = params.featureId ? aiFeatureRegistry.find(params.featureId) : undefined;
     const resolvedFeatureId = featureDef?.id || params.featureId;
     const resolvedTelemetryKey = featureDef?.telemetryKey;
 
+    const explicitBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: params.userId,
+      brandVoice: params.brandVoice,
+      brandVoiceId: params.brandVoiceId,
+    });
+    const brandVoiceInstructions = explicitBrandVoice
+      ? BrandVoiceService.formatPromptInstructions(explicitBrandVoice)
+      : "";
+
     const promptVersion = params.promptVersion || promptRegistry.getActiveVersion(params.promptName);
     const promptDef = await promptRegistry.get(params.promptName, promptVersion);
+
+    const validatedMeta = promptRegistry.validateMetadata(promptDef);
+    const hasNamedTemplate = Boolean(promptDef.name);
+    const validatedVars = hasNamedTemplate
+      ? promptRegistry.validateVariables(promptDef, params.input || {})
+      : (params.input || {});
 
     const contextObj = new AIContextCollector()
       .fromObject(params.context || {})
@@ -195,42 +273,179 @@ export class ExecutionFacade {
       .context(contextMarkdown)
       .userInput(promptDef.user);
 
-    if (promptDef.metadata?.constraints) {
-      builder.constraint(promptDef.metadata.constraints);
+    if (validatedMeta.constraints) {
+      builder.constraint(validatedMeta.constraints);
+    }
+    if (brandVoiceInstructions) {
+      builder.constraint(brandVoiceInstructions);
     }
 
-    const { system, user } = builder.build(params.input);
+    const { system, user } = builder.build(validatedVars, {
+      strict: hasNamedTemplate,
+      rejectDoubleBraces: hasNamedTemplate,
+    });
     const messages: AIMessage[] = [
       { role: "system" as const, content: system },
       { role: "user" as const, content: user },
     ];
 
-    const providerOptions = {
-      model: params.modelOverride || config.model || params.defaultModel,
-      ...(promptDef.metadata?.temperature !== undefined && { temperature: promptDef.metadata.temperature }),
-      ...(promptDef.metadata?.maxTokens !== undefined && { maxOutputTokens: promptDef.metadata.maxTokens }),
-      ...(params.signal !== undefined && { signal: params.signal }),
+    const primaryModel = resolveModel(params.modelOverride || config.model || params.defaultModel);
+    const resolvedTemperature =
+      params.temperatureOverride !== undefined
+        ? params.temperatureOverride
+        : validatedMeta.temperature !== undefined
+          ? validatedMeta.temperature
+          : policy.temperatureOverride !== undefined
+            ? policy.temperatureOverride
+            : config.temperature;
+    const resolvedMaxTokens =
+      params.maxTokensOverride !== undefined
+        ? params.maxTokensOverride
+        : validatedMeta.maxTokens !== undefined
+          ? validatedMeta.maxTokens
+          : config.maxTokens;
+
+    const baseOptions = {
+      ...(resolvedTemperature !== undefined ? { temperature: resolvedTemperature } : {}),
+      ...(resolvedMaxTokens !== undefined ? { maxOutputTokens: resolvedMaxTokens } : {}),
     };
 
+    // Acquire streaming concurrency permit right before entering try/finally
+    // so prompt-loading errors can NEVER leak a permit.
+    const limiter = params.concurrencyLimiter ?? aiConcurrencyLimiter;
+    const streamPermit: ConcurrencyPermit = limiter.acquire({
+      userId: params.userId,
+      workload: "ai_stream",
+      signal: params.signal,
+    });
+
+    const streamController = new AbortController();
+    const onCallerAbort = () => streamController.abort(params.signal?.reason);
+    let timeoutTriggered = false;
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    let activeModel = primaryModel;
+    let activeIterator: AsyncGenerator<string, TokenUsage, undefined> | undefined;
     let totalText = "";
     let usage: TokenUsage | undefined;
+    let hasYieldedToken = false;
 
-    const iterator = provider.stream(messages, providerOptions);
+    const openAndPullFirst = async (
+      modelId: string,
+      signal: AbortSignal
+    ): Promise<{
+      iterator: AsyncGenerator<string, TokenUsage, undefined>;
+      firstStep: IteratorResult<string, TokenUsage>;
+    }> => {
+      const iter = provider.stream(messages, {
+        ...baseOptions,
+        model: modelId,
+        signal,
+      });
+      try {
+        const firstStep = await iter.next();
+        return { iterator: iter, firstStep };
+      } catch (err) {
+        try {
+          await iter.return?.(undefined as any);
+        } catch {
+          // ignore cleanup failure
+        }
+        throw err;
+      }
+    };
 
     try {
+      if (params.signal) {
+        if (params.signal.aborted) {
+          throw new AIError("Stream cancelled by caller.", "cancelled", false, params.signal.reason);
+        }
+        params.signal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+
+      timeoutHandle = setTimeout(() => {
+        timeoutTriggered = true;
+        streamController.abort(new Error(`AI stream timed out after ${streamTimeoutMs}ms.`));
+      }, streamTimeoutMs);
+      // Phase 1: Pre-first-token connect (bounded retry + at most 1 eligible model failover)
+      let opened: {
+        iterator: AsyncGenerator<string, TokenUsage, undefined>;
+        firstStep: IteratorResult<string, TokenUsage>;
+      };
+
+      try {
+        const retryRes = await executeWithRetryPolicy(
+          () => openAndPullFirst(primaryModel, streamController.signal),
+          {
+            maxAttempts: 2,
+            initialDelayMs: 500,
+            maxDelayMs: 5_000,
+            maxTotalDurationMs: Math.min(30_000, streamTimeoutMs),
+            signal: streamController.signal,
+            concurrency: { skip: true }, // streamPermit already acquired for full stream lifetime
+            metadata: {
+              executionId,
+              featureId: resolvedFeatureId,
+              provider: provider.id,
+              model: primaryModel,
+              operation: `${params.promptName}:stream_connect`,
+            },
+          }
+        );
+        opened = retryRes.value;
+      } catch (connectErr: any) {
+        const classified = classifyAIError(connectErr);
+        const fallbackModels = getModelFallbacks(primaryModel).filter((m) => m !== primaryModel);
+        const fallbackModel = fallbackModels[0];
+
+        if (classified.failoverEligible && fallbackModel && !streamController.signal.aborted) {
+          activeModel = fallbackModel;
+          console.warn(
+            `[AIRetryPolicy] ${JSON.stringify({
+              executionId,
+              featureId: resolvedFeatureId,
+              provider: provider.id,
+              failoverFrom: primaryModel,
+              failoverTo: fallbackModel,
+              reason: classified.reason,
+              status: "failover",
+            })}`
+          );
+          opened = await openAndPullFirst(fallbackModel, streamController.signal);
+        } else {
+          throw connectErr;
+        }
+      }
+
+      activeIterator = opened.iterator;
+      let step = opened.firstStep;
+
+      // Phase 2: Token delivery — NEVER retry or failover after first token is yielded
       while (true) {
-        const { value, done } = await iterator.next();
-        if (done) {
-          usage = value as TokenUsage;
+        if (step.done) {
+          usage = step.value as TokenUsage;
           break;
         }
-        totalText += value;
-        yield value;
+        if (streamController.signal.aborted) {
+          throw timeoutTriggered
+            ? new AIError(`AI stream timed out after ${streamTimeoutMs}ms.`, "timeout", false)
+            : new AIError("Stream cancelled by caller.", "cancelled", false, streamController.signal.reason);
+        }
+        if (step.value) {
+          hasYieldedToken = true;
+          totalText += step.value;
+          yield step.value;
+        }
+        if (streamController.signal.aborted) {
+          throw timeoutTriggered
+            ? new AIError(`AI stream timed out after ${streamTimeoutMs}ms.`, "timeout", false)
+            : new AIError("Stream cancelled by caller.", "cancelled", false, streamController.signal.reason);
+        }
+        step = await activeIterator.next();
       }
 
       await aiLogger.log({
         providerId: provider.id,
-        model: providerOptions.model || params.defaultModel,
+        model: activeModel,
         prompt: { system, messages: [{ role: "user", content: user }] },
         durationMs: Date.now() - startTime,
         response: totalText,
@@ -244,12 +459,17 @@ export class ExecutionFacade {
 
       return usage!;
     } catch (err: any) {
+      const finalErr =
+        timeoutTriggered && !params.signal?.aborted
+          ? new AIError(`AI stream timed out after ${streamTimeoutMs}ms.`, "timeout", !hasYieldedToken, err)
+          : err;
+
       await aiLogger.log({
         providerId: provider.id,
-        model: providerOptions.model || params.defaultModel,
+        model: activeModel,
         prompt: { system, messages: [{ role: "user", content: user }] },
         durationMs: Date.now() - startTime,
-        error: err,
+        error: finalErr,
         ...(resolvedFeatureId && { featureId: resolvedFeatureId }),
         ...(resolvedTelemetryKey && { telemetryKey: resolvedTelemetryKey }),
         ...(params.userId && { userId: params.userId }),
@@ -257,7 +477,18 @@ export class ExecutionFacade {
         promptVersion,
       });
 
-      throw err;
+      throw finalErr;
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      params.signal?.removeEventListener("abort", onCallerAbort);
+      if (activeIterator) {
+        try {
+          await activeIterator.return?.(undefined as any);
+        } catch {
+          // ignore generator close error
+        }
+      }
+      streamPermit.release();
     }
   }
 

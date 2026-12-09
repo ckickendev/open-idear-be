@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { Collection, CollectionItem, Post, User } = require("../models");
+const { PUBLIC_AUTHOR_SELECT, serializePublicPost } = require("../utils/articleContract");
 
 // =============================================================================
 //  COLLECTION SERVICE (KNOWLEDGE COLLECTIONS)
@@ -236,28 +237,42 @@ class CollectionService {
       .select("name username avatar avatarUrl bio")
       .lean();
 
-    // Fetch ordered items
+    // Fetch ordered items (enforce published & non-deleted visibility for non-owners)
+    const articleMatch = isOwner
+      ? { del_flag: 0 }
+      : { published: true, del_flag: 0 };
     const rawItems = await CollectionItem.find({ collectionId: collection._id })
       .sort({ order: 1, addedAt: 1 })
       .populate({
         path: "articleId",
-        select: "title slug description image author category text content aiContext createdAt updatedAt",
+        match: articleMatch,
+        select:
+          "title slug description image author category text content published del_flag createdAt updatedAt",
         populate: [
           { path: "image", select: "url thumbnail alt" },
           { path: "category", select: "name slug" },
-          { path: "author", select: "name username avatar avatarUrl" },
+          { path: "author", select: PUBLIC_AUTHOR_SELECT },
         ],
       })
       .lean();
 
     const items = rawItems
-      .filter((item) => item.articleId && item.articleId.title)
+      .filter((item) => {
+        if (!item.articleId || !item.articleId.title) return false;
+        if (item.articleId.del_flag !== undefined && item.articleId.del_flag !== 0) {
+          return false;
+        }
+        if (!isOwner && item.articleId.published !== true) {
+          return false;
+        }
+        return true;
+      })
       .map((item) => ({
         id: item._id,
         order: item.order,
         note: item.note,
         addedAt: item.addedAt,
-        article: item.articleId,
+        article: serializePublicPost(item.articleId),
       }));
 
     return {

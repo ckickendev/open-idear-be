@@ -24,32 +24,24 @@ const Category = require("../../models/category.schema");
 export async function generateDescription(
   title: string,
   content: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  userId?: string
 ): Promise<DescriptionResult> {
   const truncatedContent = content.slice(0, 3000);
 
   const result = await aiExecutionFacade.execute<DescriptionResult>({
     scope: "publishing",
-    messages: [
-      {
-        role: "system" as const,
-        content: `You are an SEO specialist. Generate a compelling meta description for a blog article.
-Rules:
-- Between 120 and 155 characters (ideal for Google SERP snippets).
-- Include the main topic keyword naturally.
-- Use an active voice and include a call-to-action or value proposition.
-- Do NOT use quotes or special characters.
-Respond ONLY with valid JSON: { "description": "..." }`,
-      },
-      {
-        role: "user" as const,
-        content: `Title: ${title}\n\nArticle excerpt:\n${truncatedContent}`,
-      },
-    ],
+    promptName: "smart-publish-description",
+    promptVersion: "v1",
+    input: {
+      title: title || "Untitled",
+      content: truncatedContent,
+    },
     responseFormat: "json",
     defaultModel: "fast",
     schema: DescriptionResultSchema,
     ...(signal !== undefined && { signal }),
+    ...(userId ? { userId } : {}),
   });
 
   if (!result.success || !result.data) {
@@ -64,7 +56,8 @@ Respond ONLY with valid JSON: { "description": "..." }`,
 export async function suggestTags(
   title: string,
   content: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  userId?: string
 ): Promise<TagsResult> {
   // Fetch existing tags to prefer them
   let existingTagNames: string[] = [];
@@ -76,32 +69,24 @@ export async function suggestTags(
   }
 
   const truncatedContent = content.slice(0, 3000);
-  const existingTagsList = existingTagNames.length > 0
+  const existingTagsSection = existingTagNames.length > 0
     ? `\nExisting tags in the system (prefer these when relevant): [${existingTagNames.join(", ")}]`
     : "";
 
   const result = await aiExecutionFacade.execute<TagsResult>({
     scope: "publishing",
-    messages: [
-      {
-        role: "system" as const,
-        content: `You are a content categorization expert. Suggest 3 to 7 relevant tags for a blog article.
-Rules:
-- Tags should be lowercase, single words or short phrases (max 3 words).
-- Include a mix of broad topic tags and specific technical tags.
-- Prefer existing tags when they match the content.${existingTagsList}
-- Do NOT invent overly generic tags like "technology" or "article".
-Respond ONLY with valid JSON: { "tags": ["tag1", "tag2", ...] }`,
-      },
-      {
-        role: "user" as const,
-        content: `Title: ${title}\n\nArticle excerpt:\n${truncatedContent}`,
-      },
-    ],
+    promptName: "smart-publish-tags",
+    promptVersion: "v1",
+    input: {
+      title: title || "Untitled",
+      content: truncatedContent,
+      existingTagsSection,
+    },
     responseFormat: "json",
     defaultModel: "fast",
     schema: TagsResultSchema,
     ...(signal !== undefined && { signal }),
+    ...(userId ? { userId } : {}),
   });
 
   if (!result.success || !result.data) {
@@ -116,7 +101,8 @@ Respond ONLY with valid JSON: { "tags": ["tag1", "tag2", ...] }`,
 export async function detectCategory(
   title: string,
   content: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  userId?: string
 ): Promise<CategoryDetectionResult> {
   // Fetch existing categories
   let categories: Array<{ _id: string; name: string }> = [];
@@ -137,27 +123,18 @@ export async function detectCategory(
 
   const result = await aiExecutionFacade.execute<CategoryDetectionResult>({
     scope: "publishing",
-    messages: [
-      {
-        role: "system" as const,
-        content: `You are a content classifier. Select the single best matching category for a blog article from this list:
-${categoryList}
-
-Rules:
-- Choose the category that best matches the article's primary topic.
-- Return the exact category name and id from the list above.
-- Include a confidence score (0.0 to 1.0) reflecting match certainty.
-Respond ONLY with valid JSON: { "suggestedCategory": { "id": "...", "name": "...", "confidence": 0.85 } }`,
-      },
-      {
-        role: "user" as const,
-        content: `Title: ${title}\n\nArticle excerpt:\n${truncatedContent}`,
-      },
-    ],
+    promptName: "smart-publish-category",
+    promptVersion: "v1",
+    input: {
+      title: title || "Untitled",
+      content: truncatedContent,
+      categoryList,
+    },
     responseFormat: "json",
     defaultModel: "fast",
     schema: CategoryDetectionResultSchema,
     ...(signal !== undefined && { signal }),
+    ...(userId ? { userId } : {}),
   });
 
   if (!result.success || !result.data) {

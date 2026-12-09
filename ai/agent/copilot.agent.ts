@@ -282,11 +282,21 @@ export class EditorCopilot {
     // 1. Validate inputs before running the LLM
     const validatedInput = action.inputSchema.parse(rawInput);
 
+    // Normalize review variables so review.v1.md ({title}, {content}) stays backward-compatible
+    const normalizedInput =
+      actionId === "review"
+        ? {
+            ...validatedInput,
+            title: validatedInput.title || validatedInput.articleTitle,
+            content: validatedInput.content || validatedInput.currentArticle,
+          }
+        : validatedInput;
+
     // 2. Instantiate transient agent execution flow
     const runner = new CopilotActionAgent(action);
 
     // 3. Execute prompt loading, provider completion, output validation, and telemetry logging
-    return runner.execute(validatedInput, options);
+    return runner.execute(normalizedInput, options);
   }
 
   /**

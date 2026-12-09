@@ -40,12 +40,19 @@ export class MongoAIUsageSink implements AILogSink {
           ? entry.tokenUsage.totalTokens
           : inputTokens + outputTokens;
 
+      const resolvedPromptVersion =
+        entry.promptVersion && entry.promptVersion.trim()
+          ? entry.promptVersion.trim()
+          : entry.promptName === "custom"
+            ? "unversioned"
+            : "v1";
+
       // 3. Delegate to AIUsageService
       await aiUsageService.recordUsage({
         userId: entry.userId || null,
         featureId,
         provider: entry.providerId || "default",
-        promptVersion: entry.promptVersion || "v1",
+        promptVersion: resolvedPromptVersion,
         inputTokens,
         outputTokens,
         totalTokens,

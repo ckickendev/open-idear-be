@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
 const { AuthMiddleware } = require("../middlewares/auth.middleware");
+const { aiTextLimiter } = require("../middlewares/aiRateLimit.middleware");
 const { Post } = require("../models");
 const { smartPublishWorkflow } = require("../ai/workflow/smartPublish.workflow");
 
@@ -82,6 +83,7 @@ class SmartPublishController extends Controller {
     this._router.post(
       `${this._rootPath}/fill`,
       AuthMiddleware,
+      aiTextLimiter,
       this.smartFill
     );
   };

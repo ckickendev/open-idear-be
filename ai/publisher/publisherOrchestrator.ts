@@ -26,6 +26,8 @@ export interface PublisherInput {
   additionalInstructions?: string;
   userId?: string;
   coverSource?: "internet" | "ai" | "none";
+  brandVoice?: Record<string, any>;
+  brandVoiceId?: string;
 }
 
 export interface PublisherRunContext {
@@ -74,6 +76,8 @@ export class PublisherOrchestrator {
         topic: input.topic.trim(),
         audience: input.audience || "developers",
         additionalInstructions: input.additionalInstructions || "",
+        userId: input.userId,
+        coverSource: input.coverSource ?? "internet",
       },
       updatedAt: new Date().toISOString(),
     };
@@ -91,7 +95,12 @@ export class PublisherOrchestrator {
         ? (inputOrContext as PublisherRunContext)
         : this.createContext(inputOrContext as PublisherInput);
 
-    const options = signal ? { signal } : {};
+    const options = {
+      ...(signal ? { signal } : {}),
+      ...(ctx.input.userId ? { userId: ctx.input.userId } : {}),
+      ...(ctx.input.brandVoice !== undefined ? { brandVoice: ctx.input.brandVoice } : {}),
+      ...(ctx.input.brandVoiceId !== undefined ? { brandVoiceId: ctx.input.brandVoiceId } : {}),
+    };
 
     try {
       // 1. PLANNING

@@ -7,6 +7,7 @@
  */
 
 import { providerRegistry } from "../../../../ai/provider";
+import { executeProviderWithPolicy } from "../../../../ai/execution/retryPolicy";
 import { aiLogger } from "../../../../ai/telemetry";
 import { DiagramPlanSchema, DiagramSuggestionSchema, type DiagramPlan, type DiagramSuggestion } from "../schemas/diagram.schema";
 
@@ -65,12 +66,29 @@ Rules:
     const userPrompt = `Article title: "${input.title}"\n\nSections:\n${sectionSummaries}`;
 
     try {
-      const result = await provider.generateJSON(
-        [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        { model: "fast", temperature: 0.2 }
+      const result = await executeProviderWithPolicy(
+        ({ signal }) =>
+          provider.generateJSON(
+            [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: userPrompt },
+            ],
+            { model: "fast", temperature: 0.2, signal }
+          ),
+        {
+          maxAttempts: 2,
+          attemptTimeoutMs: 30_000,
+          maxTotalDurationMs: 45_000,
+          userId: (input as any).userId ? String((input as any).userId) : undefined,
+          workload: "ai_text",
+          signal: (input as any).signal,
+          metadata: {
+            featureId: "content_enhancement",
+            provider: provider.id,
+            model: "fast",
+            operation: "AIMermaidPlannerService.plan",
+          },
+        }
       );
 
       const parsed = DiagramPlanSchema.parse(result);

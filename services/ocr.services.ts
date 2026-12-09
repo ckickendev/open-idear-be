@@ -1,6 +1,25 @@
 import axios from "axios";
 import { Service } from "../core";
 import { providerRegistry } from "../ai";
+import { executeProviderWithPolicy } from "../ai/execution/retryPolicy";
+
+const SUPPORTED_OCR_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+  "image/tiff",
+  "image/heic",
+  "image/heif",
+]);
+
+function normalizeMimeType(rawMimeType?: string): string {
+  if (!rawMimeType || typeof rawMimeType !== "string") return "";
+  const base = rawMimeType.split(";")[0].trim().toLowerCase();
+  return base === "image/jpg" ? "image/jpeg" : base;
+}
 
 export interface OCRBlock {
   text: string;
@@ -26,8 +45,13 @@ export class OCRService extends Service {
     mimeType: string,
     options?: { signal?: AbortSignal }
   ): Promise<OCRResult> {
-    if (!imageUrl) {
+    if (!imageUrl || typeof imageUrl !== "string" || !imageUrl.trim()) {
       throw new Error("imageUrl is required for OCR analysis.");
+    }
+
+    const normalizedInputMime = normalizeMimeType(mimeType);
+    if (normalizedInputMime && !SUPPORTED_OCR_MIME_TYPES.has(normalizedInputMime)) {
+      throw new Error(`Unsupported image MIME type for OCR: "${mimeType}"`);
     }
 
     try {
@@ -37,12 +61,24 @@ export class OCRService extends Service {
       const provider = providerRegistry.getDefault();
 
       // 2. Download the image and parse as base64 binary buffer
-      const imageResponse = await axios.get(imageUrl, {
+      const imageResponse = await axios.get(imageUrl.trim(), {
         responseType: "arraybuffer",
         timeout: 15000,
         ...(options?.signal ? { signal: options.signal as any } : {}),
       });
-      const base64Image = Buffer.from(imageResponse.data).toString("base64");
+
+      const rawBuffer = imageResponse?.data ? Buffer.from(imageResponse.data) : Buffer.alloc(0);
+      if (rawBuffer.byteLength === 0) {
+        throw new Error("Downloaded image payload is empty.");
+      }
+
+      const headerMime = normalizeMimeType(imageResponse?.headers?.["content-type"]);
+      const resolvedMimeType = normalizedInputMime || headerMime || "image/jpeg";
+      if (!SUPPORTED_OCR_MIME_TYPES.has(resolvedMimeType)) {
+        throw new Error(`Unsupported image MIME type for OCR: "${resolvedMimeType}"`);
+      }
+
+      const base64Image = rawBuffer.toString("base64");
 
       const prompt = `You are an advanced Optical Character Recognition (OCR) analyzer. Your goal is to analyze the provided image and extract all text content in a structured JSON layout.
 
@@ -67,25 +103,42 @@ Required JSON Schema:
   ]
 }`;
 
-      // 3. Send prompt and base64 payload to Gemini
-      const response = await provider.generate([
-        {
-          role: "user",
-          content: [
-            { type: "text", text: prompt },
-            {
-              type: "image",
-              image: {
-                mimeType: mimeType || "image/jpeg",
-                data: base64Image,
+      // 3. Send prompt and base64 payload using canonical AIImagePart contract under bounded retry policy
+      const response = await executeProviderWithPolicy(
+        ({ signal }) =>
+          provider.generate(
+            [
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: prompt },
+                  {
+                    type: "image",
+                    mimeType: resolvedMimeType,
+                    base64Data: base64Image,
+                  },
+                ],
               },
-            },
-          ] as any,
-        },
-      ], {
-        temperature: 0.1,
-        ...(options?.signal ? { signal: options.signal } : {}),
-      });
+            ],
+            {
+              temperature: 0.1,
+              signal,
+            }
+          ),
+        {
+          maxAttempts: 2,
+          attemptTimeoutMs: 30000,
+          maxTotalDurationMs: 45000,
+          signal: options?.signal,
+          workload: "ai_background",
+          metadata: {
+            featureId: "media.ocr",
+            provider: provider.id,
+            model: "default",
+            operation: "performOCR",
+          },
+        }
+      );
 
       // 4. Parse response JSON block
       const cleanedText = response.text.replace(/```json/g, "").replace(/```/g, "").trim();
@@ -98,6 +151,9 @@ Required JSON Schema:
         ocrBlocks: Array.isArray(parsed.ocrBlocks) ? parsed.ocrBlocks : [],
       };
     } catch (err: any) {
+      if (err?.message?.startsWith("Unsupported image MIME type") || err?.message === "Downloaded image payload is empty.") {
+        throw err;
+      }
       console.error("[OCRService] OCR analysis failed:", err.message);
       return {
         ocrText: "",

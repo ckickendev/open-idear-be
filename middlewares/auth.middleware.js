@@ -14,15 +14,15 @@ function _getJwtSecret() {
 
 function _extractToken(req) {
   const headersToken = req?.headers["authorization"];
-  if (headersToken) {
-    const token = headersToken.split(" ")[1];
-    if (token) return token;
+  if (typeof headersToken === "string") {
+    const match = headersToken.trim().match(/^Bearer\s+([^\s]+)$/i);
+    if (match && match[1]) return match[1];
   }
   // Fallback: check cookie header (e.g. access_token or token)
   const cookieHeader = req?.headers?.cookie;
-  if (cookieHeader) {
+  if (typeof cookieHeader === "string") {
     const match = cookieHeader.match(/(?:^|;\s*)(?:access_token|token)=([^;]*)/);
-    if (match) {
+    if (match && match[1]) {
       return decodeURIComponent(match[1]);
     }
   }
@@ -47,12 +47,28 @@ async function _verifyToken(req) {
 async function AuthMiddleware(req, res, next) {
   try {
     const user = await _verifyToken(req);
+    if (user.activate === false) {
+      return res.status(403).json({
+        error: "Forbidden: Account is deactivated or locked",
+      });
+    }
     req.userInfo = {
       _id: user._id,
+      role: user.role,
     };
     next();
   } catch (error) {
-    res.status(403).send({ error: error.message || "Invalid Token" });
+    const isUnauthorized =
+      error instanceof UnauthorizedException ||
+      error.status === 401 ||
+      error.name === "JsonWebTokenError" ||
+      error.name === "TokenExpiredError" ||
+      error.name === "NotBeforeError";
+
+    if (isUnauthorized) {
+      return res.status(401).json({ error: error.message || "Unauthorized" });
+    }
+    res.status(403).json({ error: "Invalid Token" });
   }
 }
 
@@ -104,8 +120,8 @@ async function OptionalAuthMiddleware(req, res, next) {
       algorithms: ["HS256"],
     });
     const checkingUser = await User.findOne({ email: validToken.email }).select('_id role email username activate');
-    if (checkingUser) {
-      req.userInfo = { _id: checkingUser._id };
+    if (checkingUser && checkingUser.activate !== false) {
+      req.userInfo = { _id: checkingUser._id, role: checkingUser.role };
     }
     next();
   } catch (error) {

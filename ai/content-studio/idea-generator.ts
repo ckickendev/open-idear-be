@@ -8,8 +8,15 @@
 //  - Attaches duplicate risk assessment and content relationships to each idea.
 // =============================================================================
 
-import { aiExecutionFacade } from "../execution";
+import {
+  aiExecutionFacade,
+  classifyAIError,
+  ConcurrencyLimitError,
+  executeProviderWithPolicy,
+} from "../execution";
 import { providerRegistry } from "../provider";
+import { promptRegistry, PromptBuilder } from "../prompt";
+import { BrandVoiceService, type BrandVoiceProfile } from "../brand-voice";
 import {
   CONTENT_STUDIO_IDEAS_PROMPT_NAME,
   CONTENT_STUDIO_IDEAS_PROMPT_ACTIVE_VERSION,
@@ -34,15 +41,41 @@ export class IdeaGeneratorService {
   /**
    * Generates structured, diverse content ideas informed by inventory intelligence.
    */
+  private isNonFallbackError(err: unknown): boolean {
+    if (!err) return false;
+    if (err instanceof ConcurrencyLimitError || (err as any)?.code === "CONCURRENCY_LIMIT_EXCEEDED") {
+      return true;
+    }
+    const status = (err as any)?.status;
+    if (status === 400 || status === 403 || status === 404) {
+      return true;
+    }
+    const classified = classifyAIError(err);
+    return (
+      classified.category === "quota_exceeded" ||
+      classified.category === "auth_error" ||
+      classified.category === "invalid_request" ||
+      classified.category === "cancelled"
+    );
+  }
+
   async generate(
     input: GenerateIdeasInput,
-    options: { userId?: string } = {}
+    options: {
+      userId?: string;
+      signal?: AbortSignal;
+      brandVoice?: Partial<BrandVoiceProfile>;
+      brandVoiceId?: string;
+    } = {}
   ): Promise<GenerateIdeasResult> {
     const validated = GenerateIdeasInputSchema.parse(input);
     const { topic, contentGoal, numberOfIdeas, existingCategories, language = "en" } = validated;
 
     // 1. Inspect existing published inventory
-    const inventoryResult = await contentInventoryService.inspectInventory(topic);
+    const inventoryResult = await contentInventoryService.inspectInventory(
+      topic,
+      options.userId ? { userId: options.userId } : {}
+    );
     const { matchedArticles, intelligence } = inventoryResult;
 
     // 2. Prepare prompt execution variables
@@ -56,57 +89,44 @@ export class IdeaGeneratorService {
         ? existingCategories.join(", ")
         : inventoryResult.allCategories.join(", ") || "General";
 
+    const intelligenceContext = intelligence?.summary || "None";
+
     let rawIdeas: ContentIdea[] = [];
-
-    const langLabel = language === "vi" ? "Vietnamese (Tiếng Việt)" : "English";
-    const systemPrompt = `You are an editorial director and SEO strategist for OpenIdear. Generate ${numberOfIdeas} structured content ideas for the topic "${topic}" with goal "${contentGoal}".
-CRITICAL LANGUAGE REQUIREMENT:
-All generated idea titles, hooks, keywords, and descriptions MUST be written strictly in ${langLabel}.
-Do NOT mix languages. Even if existing articles or category hints appear in another language, all your generated output fields must strictly be in ${langLabel}.
-Ensure ideas match search intent, avoid duplicating existing content, and cover content gaps.
-Return ONLY valid JSON matching:
-{
-  "ideas": [
-    {
-      "id": "string",
-      "title": "string",
-      "hook": "string",
-      "contentType": "guide" | "comparison" | "tutorial" | "explainer" | "listicle" | "case_study" | "news",
-      "category": "string",
-      "targetAudience": "string",
-      "difficulty": "beginner" | "intermediate" | "advanced",
-      "searchIntent": "informational" | "commercial" | "transactional" | "navigational",
-      "keywords": ["string"]
-    }
-  ]
-}`;
-
-    const userPrompt = `Topic: ${topic}
-Target Language: ${langLabel} (Generate ALL output strictly in ${langLabel})
-Content Goal: ${contentGoal}
-Number of Ideas: ${numberOfIdeas}
-Available Categories: ${categoriesHint}
-Existing Published Articles:\n${existingTitlesText}`;
 
     try {
       const facadeResult = await aiExecutionFacade.execute<{ ideas: ContentIdea[] }>({
         scope: "content_studio",
         featureId: "content_studio_ideas",
-        userId: options.userId,
+        promptName: CONTENT_STUDIO_IDEAS_PROMPT_NAME,
+        promptVersion: CONTENT_STUDIO_IDEAS_PROMPT_ACTIVE_VERSION,
+        input: {
+          topic,
+          contentGoal,
+          numberOfIdeas,
+          existingCategories: categoriesHint,
+          existingInventoryContext: existingTitlesText,
+          contentIntelligenceContext: intelligenceContext,
+        },
+        context: { language },
+        ...(options.userId ? { userId: options.userId } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.brandVoice !== undefined ? { brandVoice: options.brandVoice } : {}),
+        ...(options.brandVoiceId !== undefined ? { brandVoiceId: options.brandVoiceId } : {}),
         responseFormat: "json",
         defaultModel: "fast",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
       });
 
       if (facadeResult.data && Array.isArray(facadeResult.data.ideas)) {
         rawIdeas = facadeResult.data.ideas;
+      } else if (facadeResult.error && this.isNonFallbackError(facadeResult.error)) {
+        throw facadeResult.error;
       }
     } catch (err: any) {
+      if (this.isNonFallbackError(err)) {
+        throw err;
+      }
       console.warn(
-        `[IdeaGeneratorService] Facade execution failed (${err.message}), falling back to direct provider call:`
+        `[IdeaGeneratorService] Facade execution failed (${err.message}), falling back to governed provider call.`
       );
       try {
         rawIdeas = await this.fallbackDirectGeneration(
@@ -114,11 +134,17 @@ Existing Published Articles:\n${existingTitlesText}`;
           contentGoal,
           numberOfIdeas,
           categoriesHint,
-          existingTitlesText
+          existingTitlesText,
+          intelligenceContext,
+          language,
+          options
         );
       } catch (directErr: any) {
+        if (this.isNonFallbackError(directErr)) {
+          throw directErr;
+        }
         console.warn(
-          `[IdeaGeneratorService] Direct provider call failed (${directErr.message}), using strategic fallback ideas:`
+          `[IdeaGeneratorService] Governed fallback call failed (${directErr.message}), using strategic fallback ideas.`
         );
         rawIdeas = this.generateStrategicFallbackIdeas(topic, contentGoal, numberOfIdeas);
       }
@@ -129,7 +155,6 @@ Existing Published Articles:\n${existingTitlesText}`;
     }
 
     // 3. Post-process ideas: strategic role, next-logical recommendation, internal linking & duplicate checks
-    const isHardwareTopic = /gpu|pc hardware|hardware|graphics card|vram|cpu|ram/i.test(topic);
     const nextRecTitle = (intelligence.nextLogicalRecommendation?.articleTitle || "").toLowerCase();
     let hasAssignedNextLogical = false;
 
@@ -160,11 +185,7 @@ Existing Published Articles:\n${existingTitlesText}`;
       if (!hasAssignedNextLogical) {
         if (
           idea.isNextLogicalArticle === true ||
-          (Boolean(nextRecTitle) && (
-            titleLower.includes(nextRecTitle) ||
-            (nextRecTitle.includes("dlss") && titleLower.includes("dlss")) ||
-            (nextRecTitle.includes("bottleneck") && titleLower.includes("bottleneck"))
-          ))
+          (Boolean(nextRecTitle) && titleLower.includes(nextRecTitle))
         ) {
           isNextLogical = true;
           hasAssignedNextLogical = true;
@@ -177,48 +198,21 @@ Existing Published Articles:\n${existingTitlesText}`;
           "Recommended next logical step to fill the highest-impact cluster authority gap."
         : undefined;
 
-      // Internal Linking Suggestions
-      let internalLinkingSuggestions = idea.internalLinkingSuggestions || [];
-      if (!internalLinkingSuggestions || internalLinkingSuggestions.length === 0) {
-        if (matchedArticles.length > 0) {
-          internalLinkingSuggestions = matchedArticles.slice(0, 2).map((art, aIdx) => ({
-            direction: (aIdx === 0 ? "inbound" : "outbound") as "inbound" | "outbound",
-            articleTitle: art.title,
-            articleSlug: art.slug,
-            recommendedAnchorText: art.title.split(/[:(?]/)[0].trim().slice(0, 32),
-            strategicReason:
-              contentRole === "pillar"
-                ? `Pillar article consolidates topical link equity from "${art.title}"`
-                : `Supporting article links up to authoritative cornerstone "${art.title}"`,
-          }));
-        } else if (isHardwareTopic) {
-          internalLinkingSuggestions = [
-            {
-              direction: "inbound",
-              articleTitle: "What is VRAM? (Video RAM Explained)",
-              articleSlug: "what-is-vram",
-              recommendedAnchorText: "video memory buffer",
-              strategicReason: "Pillar article aggregates link equity from foundational VRAM explainer",
-            },
-            {
-              direction: "outbound",
-              articleTitle: "Used GPU Buying Guide: What to Check Before Buying",
-              articleSlug: "used-gpu-buying-guide",
-              recommendedAnchorText: "second-hand graphics card checklist",
-              strategicReason: "Contextual buyer funnel linking architecture insights to purchasing criteria",
-            },
-          ];
-        } else {
-          internalLinkingSuggestions = [
-            {
-              direction: "outbound",
-              articleTitle: `${topic} Architectural Foundations`,
-              articleSlug: `${topic.toLowerCase().replace(/\s+/g, "-")}-foundations`,
-              recommendedAnchorText: `${topic} core fundamentals`,
-              strategicReason: `Establishes semantic cluster connectivity back to the central ${topic} pillar`,
-            },
-          ];
-        }
+      // Internal Linking Suggestions (strictly derived from real matched DB articles; never fabricated)
+      let internalLinkingSuggestions = (idea.internalLinkingSuggestions || []).filter((s) =>
+        matchedArticles.some((art) => art.slug === s.articleSlug)
+      );
+      if (internalLinkingSuggestions.length === 0 && matchedArticles.length > 0) {
+        internalLinkingSuggestions = matchedArticles.slice(0, 2).map((art, aIdx) => ({
+          direction: (aIdx === 0 ? "inbound" : "outbound") as "inbound" | "outbound",
+          articleTitle: art.title,
+          articleSlug: art.slug,
+          recommendedAnchorText: art.title.split(/[:(?]/)[0].trim().slice(0, 32),
+          strategicReason:
+            contentRole === "pillar"
+              ? `Pillar article consolidates topical link equity from "${art.title}"`
+              : `Supporting article links up to authoritative cornerstone "${art.title}"`,
+        }));
       }
 
       return {
@@ -232,17 +226,11 @@ Existing Published Articles:\n${existingTitlesText}`;
           idea.contentRelationship ||
           (duplicateRisk.isDuplicateRisk
             ? "supports_existing"
-            : matchedArticles.length === 0 && !isHardwareTopic
+            : matchedArticles.length === 0
             ? "new_topic"
             : "content_gap"),
-        relatedArticleTitle:
-          idea.relatedArticleTitle ||
-          relatedArticle?.title ||
-          (isHardwareTopic ? "What is VRAM? (Video RAM Explained)" : undefined),
-        relatedArticleSlug:
-          idea.relatedArticleSlug ||
-          relatedArticle?.slug ||
-          (isHardwareTopic ? "what-is-vram" : undefined),
+        relatedArticleTitle: relatedArticle?.title,
+        relatedArticleSlug: relatedArticle?.slug,
         internalLinkingSuggestions,
       };
     });
@@ -268,7 +256,15 @@ Existing Published Articles:\n${existingTitlesText}`;
     goal: string,
     count: number,
     categoriesHint: string,
-    existingArticles: string
+    existingArticles: string,
+    intelligenceContext: string,
+    language: string,
+    options: {
+      userId?: string;
+      signal?: AbortSignal;
+      brandVoice?: Partial<BrandVoiceProfile>;
+      brandVoiceId?: string;
+    } = {}
   ): Promise<ContentIdea[]> {
     let provider;
     try {
@@ -277,38 +273,80 @@ Existing Published Articles:\n${existingTitlesText}`;
       throw new Error("No AI provider registered in providerRegistry");
     }
 
-    const systemPrompt = `You are an editorial director and SEO strategist for OpenIdear. Generate ${count} structured content ideas for the topic "${topic}" with goal "${goal}".
-Return ONLY a valid JSON object matching:
-{
-  "ideas": [
-    {
-      "id": "string",
-      "title": "string",
-      "hook": "string",
-      "contentType": "guide" | "comparison" | "tutorial" | "explainer" | "listicle" | "case_study" | "news",
-      "category": "string",
-      "targetAudience": "string",
-      "difficulty": "beginner" | "intermediate" | "advanced",
-      "searchIntent": "informational" | "commercial" | "transactional" | "navigational",
-      "keywords": ["string"]
+    const explicitBV = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: options.userId,
+      brandVoice: options.brandVoice,
+      brandVoiceId: options.brandVoiceId,
+    });
+    const bvInstructions = explicitBV
+      ? BrandVoiceService.formatPromptInstructions(explicitBV)
+      : "";
+
+    let messages: Array<{ role: "system" | "user"; content: string }>;
+    try {
+      const promptDef = await promptRegistry.get(
+        CONTENT_STUDIO_IDEAS_PROMPT_NAME,
+        CONTENT_STUDIO_IDEAS_PROMPT_ACTIVE_VERSION
+      );
+      const vars = promptRegistry.validateVariables(promptDef, {
+        topic,
+        contentGoal: goal,
+        numberOfIdeas: count,
+        existingCategories: categoriesHint,
+        existingInventoryContext: existingArticles,
+        contentIntelligenceContext: intelligenceContext,
+      });
+      const builder = new PromptBuilder()
+        .role(promptDef.system || "")
+        .context(`Target Language: ${language}`)
+        .userInput(promptDef.user);
+      if (bvInstructions) {
+        builder.constraint(bvInstructions);
+      }
+      const built = builder.build(vars, { strict: true });
+      messages = [
+        { role: "system", content: built.system },
+        { role: "user", content: built.user },
+      ];
+    } catch {
+      const fallbackSystem = [
+        `You are an editorial director and SEO strategist for OpenIdear. Generate ${count} structured content ideas for the topic "${topic}" with goal "${goal}". Return ONLY valid JSON with an "ideas" array.`,
+        bvInstructions,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      messages = [
+        { role: "system", content: fallbackSystem },
+        {
+          role: "user",
+          content: `Topic: ${topic}\nLanguage: ${language}\nGoal: ${goal}\nNumber of ideas: ${count}\nCategories: ${categoriesHint}\nExisting articles:\n${existingArticles}`,
+        },
+      ];
     }
-  ]
-}`;
 
-    const userPrompt = `Topic: ${topic}
-Goal: ${goal}
-Number of ideas: ${count}
-Categories hint: ${categoriesHint}
-Existing articles: ${existingArticles}`;
-
-    const response = await provider.generateJSON<{ ideas: ContentIdea[] }>(
-      [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
+    const response = await executeProviderWithPolicy(
+      ({ signal }) =>
+        provider.generateJSON<{ ideas: ContentIdea[] }>(
+          messages,
+          {
+            temperature: 0.7,
+            maxOutputTokens: 3000,
+            signal,
+          }
+        ),
       {
-        temperature: 0.7,
-        maxOutputTokens: 3000,
+        maxAttempts: 2,
+        attemptTimeoutMs: 30_000,
+        maxTotalDurationMs: 45_000,
+        userId: options.userId,
+        workload: "ai_text",
+        signal: options.signal,
+        metadata: {
+          featureId: "content_studio_ideas",
+          provider: provider.id,
+          model: "fast",
+          operation: "ideas_fallback",
+        },
       }
     );
 
@@ -317,144 +355,10 @@ Existing articles: ${existingArticles}`;
 
   private generateStrategicFallbackIdeas(
     topic: string,
-    goal: string,
+    _goal: string,
     count: number
   ): ContentIdea[] {
-    const isHardware = /gpu|pc hardware|hardware|graphics card|vram|cpu|ram/i.test(topic);
-
-    if (isHardware) {
-      const hardwareTemplates: Array<Omit<ContentIdea, "id">> = [
-        {
-          title: "What is DLSS & Frame Generation? Complete Guide",
-          hook: "Understand AI super-resolution, optical multi-frame generation, and how DLSS transforms modern gaming performance.",
-          contentType: "guide",
-          category: "Hardware",
-          targetAudience: "PC Gamers & Builders",
-          difficulty: "intermediate",
-          searchIntent: "informational",
-          keywords: ["DLSS", "Frame Generation", "Ray Reconstruction", "Upscaling"],
-          contentRole: "supporting",
-          contentRelationship: "content_gap",
-          isNextLogicalArticle: true,
-          nextLogicalReason: "OpenIdear already covers VRAM and model comparisons. DLSS bridges the critical technology gap before addressing bottlenecks.",
-        },
-        {
-          title: "GPU Bottleneck: How to Identify & Fix It in Gaming Rigs",
-          hook: "Learn how to spot GPU usage dips, calculate balanced CPU pairings, and eliminate frame rate stutter.",
-          contentType: "guide",
-          category: "Hardware",
-          targetAudience: "Intermediate Gamers",
-          difficulty: "intermediate",
-          searchIntent: "informational",
-          keywords: ["GPU Bottleneck", "Hardware Monitoring", "Frame Pacing"],
-          contentRole: "supporting",
-          contentRelationship: "content_gap",
-        },
-        {
-          title: "RTX 3060 vs 4060 vs 5060: The Ultimate Mid-Range GPU Shootout",
-          hook: "Comparing rasterization, ray tracing efficiency, and power consumption across three generations of mainstream cards.",
-          contentType: "comparison",
-          category: "Hardware",
-          targetAudience: "Budget PC Builders",
-          difficulty: "intermediate",
-          searchIntent: "commercial",
-          keywords: ["RTX 3060", "RTX 4060", "RTX 5060", "GPU Benchmark"],
-          contentRole: "supporting",
-          contentRelationship: "comparison",
-        },
-        {
-          title: "Used GPU Buying Guide: Critical Tests Before Buying",
-          hook: "Stress tests, thermal paste inspection, VRAM integrity checks, and spotting ex-mining cards.",
-          contentType: "guide",
-          category: "Hardware",
-          targetAudience: "Budget Gamers",
-          difficulty: "beginner",
-          searchIntent: "commercial",
-          keywords: ["Used GPU", "Second Hand Graphics Card", "FurMark", "Hardware Check"],
-          contentRole: "supporting",
-          contentRelationship: "supports_existing",
-        },
-        {
-          title: "What is VRAM? Why 8GB is No Longer Enough for Modern Games",
-          hook: "A deep dive into texture buffers, resolution scaling, and why video memory limits cause sudden stutter.",
-          contentType: "explainer",
-          category: "Hardware",
-          targetAudience: "Beginner PC Builders",
-          difficulty: "beginner",
-          searchIntent: "informational",
-          keywords: ["VRAM", "Video Memory", "Texture Allocation", "8GB vs 16GB"],
-          contentRole: "pillar",
-          contentRelationship: "supports_existing",
-        },
-        {
-          title: "How to Undervolt Your GPU: Lower Temps Without Losing FPS",
-          hook: "Step-by-step MSI Afterburner guide to reducing power draw, acoustics, and hotspot temperatures.",
-          contentType: "tutorial",
-          category: "Hardware",
-          targetAudience: "Hardware Enthusiasts",
-          difficulty: "advanced",
-          searchIntent: "informational",
-          keywords: ["GPU Undervolt", "MSI Afterburner", "Power Efficiency", "Thermal Optimization"],
-          contentRole: "supporting",
-          contentRelationship: "content_gap",
-        },
-        {
-          title: "1080p vs 1440p vs 4K GPU Requirements: Resolution Breakdown",
-          hook: "Which tier of graphics card do you actually need for your display's native resolution and refresh rate?",
-          contentType: "guide",
-          category: "Hardware",
-          targetAudience: "PC Builders",
-          difficulty: "intermediate",
-          searchIntent: "informational",
-          keywords: ["1440p GPU", "4K Gaming", "Pixel Density", "Monitor Match"],
-          contentRole: "supporting",
-          contentRelationship: "content_gap",
-        },
-        {
-          title: "PCIe 3.0 vs 4.0 vs 5.0: Does Slot Bandwidth Limit Modern GPUs?",
-          hook: "Testing whether older motherboard PCIe lanes cripple mid-range GPUs with x8 lane cuts.",
-          contentType: "explainer",
-          category: "Hardware",
-          targetAudience: "PC Upgraders",
-          difficulty: "advanced",
-          searchIntent: "informational",
-          keywords: ["PCIe 4.0", "PCIe 3.0", "Lane Width", "GPU Bandwidth"],
-          contentRole: "supporting",
-          contentRelationship: "content_gap",
-        },
-        {
-          title: "How to Safely Clean and Repaste Your Graphics Card",
-          hook: "Restore factory thermal performance by replacing dry thermal paste and cracked thermal pads.",
-          contentType: "tutorial",
-          category: "Hardware",
-          targetAudience: "DIY PC Builders",
-          difficulty: "intermediate",
-          searchIntent: "informational",
-          keywords: ["GPU Repaste", "Thermal Pads", "Hotspot Delta", "GPU Maintenance"],
-          contentRole: "supporting",
-          contentRelationship: "content_gap",
-        },
-        {
-          title: "Is Ray Tracing Worth the Performance Penalty in 2026?",
-          hook: "Evaluating path tracing, performance overhead, and visual fidelity in modern game engines.",
-          contentType: "explainer",
-          category: "Hardware",
-          targetAudience: "Gamers & Tech Enthusiasts",
-          difficulty: "intermediate",
-          searchIntent: "informational",
-          keywords: ["Ray Tracing", "Path Tracing", "Lighting Pipeline", "FPS Drop"],
-          contentRole: "supporting",
-          contentRelationship: "content_gap",
-        },
-      ];
-
-      return hardwareTemplates.slice(0, count).map((t, idx) => ({
-        ...t,
-        id: `hardware-idea-${idx + 1}-${Date.now()}`,
-      }));
-    }
-
-    // Generic dynamic topic fallback
+    // Generic dynamic topic fallback (zero fabricated existing inventory claims)
     const genericTemplates: Array<Omit<ContentIdea, "id">> = [
       {
         title: `Comprehensive Guide to ${topic}: Architecture & Best Practices`,

@@ -27,6 +27,7 @@ import {
   type EditOperation,
   type ImageEditParams,
 } from "../ai/image-editing";
+import { aiConcurrencyLimiter } from "../ai/execution/concurrencyLimiter";
 
 // Lazy require to avoid circular imports
 const getModels = () => require("../models");
@@ -145,12 +146,20 @@ class AIImageEditingOrchestratorService {
     const sourceMimeType: string = downloadResponse.headers["content-type"] || "image/jpeg";
 
     // ── 3. Edit ───────────────────────────────────────────────────────────────
-    const editResult = await aiImageEditService.edit({
-      sourceBuffer,
-      sourceMimeType,
-      params,
-      signal,
-    });
+    const editResult = await aiConcurrencyLimiter.runWithPermit(
+      {
+        userId: userId ? String(userId) : undefined,
+        workload: "ai_image_gen",
+        signal,
+      },
+      () =>
+        aiImageEditService.edit({
+          sourceBuffer,
+          sourceMimeType,
+          params,
+          signal,
+        })
+    );
 
     // ── 4. Process with Sharp ─────────────────────────────────────────────────
     const processed = await processBuffer(editResult.resultBuffer);

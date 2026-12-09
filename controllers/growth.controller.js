@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
 const { AuthMiddleware } = require("../middlewares/auth.middleware");
+const { aiTextLimiter } = require("../middlewares/aiRateLimit.middleware");
 const { Post } = require("../models");
 const { growthEngine, aiFeatureRegistry } = require("../ai");
 
@@ -100,6 +101,7 @@ class GrowthController extends Controller {
     this._router.post(
       `${this._rootPath}/task`,
       AuthMiddleware,
+      aiTextLimiter,
       this.executeGrowthTask
     );
   };

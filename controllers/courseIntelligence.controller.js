@@ -2,8 +2,10 @@ const express = require("express");
 const { Controller } = require("../core");
 const courseIntelligenceService = require("../services/courseIntelligence.services");
 const knowledgeCheckService = require("../services/knowledgeCheck.services");
+const tutorService = require("../services/tutor.services");
 const asyncHandler = require("../utils/asyncHandler");
 const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
+const { aiTextLimiter, aiPublicAnonLimiter } = require("../middlewares/aiRateLimit.middleware");
 
 class CourseIntelligenceController extends Controller {
     _rootPath = "/ai/course";
@@ -200,26 +202,26 @@ class CourseIntelligenceController extends Controller {
 
     initController = () => {
         // Intelligence APIs
-        this._router.post(`${this._rootPath}/lesson/:lessonId/analyze`, AuthMiddleware, this.analyzeLesson);
+        this._router.post(`${this._rootPath}/lesson/:lessonId/analyze`, AuthMiddleware, aiTextLimiter, this.analyzeLesson);
         this._router.get(`${this._rootPath}/lesson/:lessonId/analysis`, AuthMiddleware, this.getLessonIntelligence);
         this._router.post(`${this._rootPath}/lesson/:lessonId/accept`, AuthMiddleware, this.acceptLessonIntelligence);
         this._router.get(`${this._rootPath}/lesson/:lessonId/transcript`, AuthMiddleware, this.getLessonTranscript);
 
         // Creator Knowledge Check APIs
-        this._router.post(`${this._rootPath}/lesson/:lessonId/knowledge-check/generate`, AuthMiddleware, this.generateKnowledgeCheck);
+        this._router.post(`${this._rootPath}/lesson/:lessonId/knowledge-check/generate`, AuthMiddleware, aiTextLimiter, this.generateKnowledgeCheck);
         this._router.get(`${this._rootPath}/lesson/:lessonId/knowledge-check`, AuthMiddleware, this.getKnowledgeCheck);
         this._router.patch(`${this._rootPath}/lesson/:lessonId/knowledge-check/:checkId`, AuthMiddleware, this.updateKnowledgeCheck);
         this._router.post(`${this._rootPath}/lesson/:lessonId/knowledge-check/:checkId/accept`, AuthMiddleware, this.acceptKnowledgeCheck);
 
         // Learner Knowledge Check APIs
-        this._router.get(`${this._rootPath}/lesson/:lessonId/knowledge-check/learner`, OptionalAuthMiddleware, this.getLearnerKnowledgeCheck);
+        this._router.get(`${this._rootPath}/lesson/:lessonId/knowledge-check/learner`, OptionalAuthMiddleware, aiPublicAnonLimiter, this.getLearnerKnowledgeCheck);
         this._router.post(`${this._rootPath}/lesson/:lessonId/knowledge-check/attempt`, AuthMiddleware, this.submitKnowledgeCheckAttempt);
         this._router.get(`${this._rootPath}/lesson/:lessonId/knowledge-check/attempts`, AuthMiddleware, this.getLearnerAttempts);
 
         // AI Learning Companion (Tutor) APIs
         this._router.get(`${this._rootPath}/lesson/:lessonId/tutor/session`, AuthMiddleware, this.getTutorSession);
         this._router.get(`${this._rootPath}/lesson/:lessonId/tutor/messages/:sessionId`, AuthMiddleware, this.getTutorMessages);
-        this._router.post(`${this._rootPath}/lesson/:lessonId/tutor/message`, AuthMiddleware, this.sendTutorMessage);
+        this._router.post(`${this._rootPath}/lesson/:lessonId/tutor/message`, AuthMiddleware, aiTextLimiter, this.sendTutorMessage);
     };
 }
 

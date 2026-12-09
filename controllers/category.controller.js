@@ -1,7 +1,7 @@
 const express = require("express");
 const { Controller } = require("../core");
 const { categorieService } = require("../services");
-const { AdminMiddleware } = require("../middlewares/auth.middleware");
+const { AdminMiddleware, OptionalAuthMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
 const asyncHandler = require("../utils/asyncHandler");
 
 const extractLocale = (req) => {
@@ -20,6 +20,14 @@ class CategoryController extends Controller {
 
     getAll = asyncHandler(async (req, res) => {
         const { status } = req.query;
+        if (status === "trash") {
+            if (!req.userInfo?._id) {
+                return res.status(401).json({ message: "Unauthorized" });
+            }
+            if (!isAdminUser(req.userInfo)) {
+                return res.status(403).json({ message: "Forbidden: Admin access required" });
+            }
+        }
         const categories = await categorieService.getAll(status);
         res.json({ categories });
     });
@@ -154,7 +162,7 @@ class CategoryController extends Controller {
     });
 
     initController = () => {
-        this._router.get(`${this._rootPath}`, this.getAll);
+        this._router.get(`${this._rootPath}`, OptionalAuthMiddleware, this.getAll);
         this._router.get(`${this._rootPath}/getRandomTopic`, this.getRandomTopic);
         this._router.get(`${this._rootPath}/getCategoryBySlug/:slug`, this.getCategoryBySlug);
         this._router.get(`${this._rootPath}/getPostsByCategorySlug/:slug/:page`, this.getPostsByCategorySlug);
