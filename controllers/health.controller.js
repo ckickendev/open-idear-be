@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const { default: mongoose } = require("mongoose");
 const asyncHandler = require("../utils/asyncHandler");
+const { providerRegistry } = require("../ai/provider");
 
 const serverStartTime = new Date();
 
@@ -95,6 +96,10 @@ class HealthController extends Controller {
       : isHealthy
         ? "healthy"
         : "degraded";
+    const mem = process.memoryUsage();
+    const registeredAiProviders = providerRegistry.list();
+    const isAiConfigured = registeredAiProviders.length > 0;
+
 
     const payload = {
       status,
@@ -114,6 +119,9 @@ class HealthController extends Controller {
       instance: {
         role: instanceRole,
         workersEnabled,
+      ai: {
+        configured: isAiConfigured,
+        providers: registeredAiProviders,
       },
       database: {
         status: dbStatus,
@@ -392,6 +400,17 @@ class HealthController extends Controller {
         <div class="card-label">🌍 Environment</div>
         <div class="card-value" style="text-transform: capitalize;">${data.environment}</div>
         <div class="card-subtext">${data.system ? `Node ${data.system.nodeVersion} (${data.system.platform})` : "Managed Runtime"}</div>
+      </div>
+
+      <!-- AI Provider -->
+      <div class="card">
+        <div class="card-label">✨ AI Providers</div>
+        <div class="card-value" style="color: ${data.ai.configured ? "#10B981" : "#EF4444"}">
+          ${data.ai.configured ? "Configured" : "Not Configured"}
+        </div>
+        <div class="card-subtext">
+          ${data.ai.configured ? data.ai.providers.join(", ") : "Set GEMINI_API_KEY in env"}
+        </div>
       </div>
     </div>
 
