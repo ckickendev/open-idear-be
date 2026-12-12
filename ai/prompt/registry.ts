@@ -17,11 +17,18 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import { PromptLoader, promptLoader, type PromptDefinition } from "./loader";
+import {
+  type PromptVariableContract,
+  type ValidatedPromptMetadata,
+  validateAndNormalizePromptVariables,
+  validatePromptMetadata,
+} from "./contracts";
 
 export class PromptRegistry {
   private readonly loader: PromptLoader;
   private readonly baseDir: string;
   private readonly activeVersions = new Map<string, string>(); // promptName -> version string
+  private readonly contracts: Record<string, PromptVariableContract> = {};
 
   /**
    * @param loader The prompt loader to fetch and cache files.
@@ -29,7 +36,7 @@ export class PromptRegistry {
    */
   constructor(loader?: PromptLoader, baseDir?: string) {
     this.loader = loader || promptLoader;
-    this.baseDir = baseDir || path.resolve(process.cwd(), "src/ai/prompts");
+    this.baseDir = baseDir || path.resolve(__dirname, "../../src/ai/prompts");
   }
 
   /**
@@ -46,6 +53,39 @@ export class PromptRegistry {
    */
   getActiveVersion(name: string): string {
     return this.activeVersions.get(name) || "v1";
+  }
+
+  /**
+   * Register or override a variable validation contract for a prompt name (or `name:version`).
+   */
+  registerContract(nameOrVersionedKey: string, contract: PromptVariableContract): void {
+    this.contracts[nameOrVersionedKey] = contract;
+  }
+
+  /**
+   * Get the registered contract for a prompt (or undefined if using dynamic template extraction).
+   */
+  getContract(name: string, version?: string): PromptVariableContract | undefined {
+    const versionKey = version ? `${name}:${version}` : undefined;
+    if (versionKey && this.contracts[versionKey]) return this.contracts[versionKey];
+    return this.contracts[name];
+  }
+
+  /**
+   * Validate and normalize input variables for a PromptDefinition.
+   */
+  validateVariables(
+    promptDef: PromptDefinition,
+    input: Record<string, any> = {}
+  ): Record<string, string> {
+    return validateAndNormalizePromptVariables(promptDef, input, this.contracts);
+  }
+
+  /**
+   * Validate frontmatter metadata (temperature, maxTokens, constraints) safely.
+   */
+  validateMetadata(promptDef: PromptDefinition): ValidatedPromptMetadata {
+    return validatePromptMetadata(promptDef.name, promptDef.metadata);
   }
 
   /**

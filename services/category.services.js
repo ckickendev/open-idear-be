@@ -3,14 +3,22 @@ const { Service } = require("../core");
 const { Category, Post, PostTranslation } = require("../models");
 const { default: slugify } = require("slugify");
 const { NotFoundException } = require("../exceptions");
+const {
+    PUBLIC_AUTHOR_SELECT,
+    serializePublicPostList,
+} = require("../utils/articleContract");
 
 class CategoryService extends Service {
     async getAll(status) {
         const query = status === 'trash' ? { del_flag: 1 } : { del_flag: { $ne: 1 } };
         const categories = await Category.find(query).sort({ createdAt: -1 });
 
+        const postMatch =
+            status === 'trash'
+                ? { del_flag: 1 }
+                : { published: true, del_flag: 0 };
         const postCounts = await Post.aggregate([
-            { $match: { del_flag: { $ne: 1 } } },
+            { $match: postMatch },
             { $group: { _id: "$category", count: { $sum: 1 } } }
         ]);
 
@@ -37,7 +45,11 @@ class CategoryService extends Service {
         if (!category) {
             throw new NotFoundException("Category not found");
         }
-        const countData = await Post.countDocuments({ category: category._id });
+        const countData = await Post.countDocuments({
+            category: category._id,
+            published: true,
+            del_flag: 0,
+        });
         return { ...category._doc, countData };
     }
 
@@ -63,11 +75,12 @@ class CategoryService extends Service {
             .limit(6)
             .sort({ createdAt: -1 })
             .populate('category', "name")
-            .populate('author', 'username email')
+            .populate('author', PUBLIC_AUTHOR_SELECT)
             .populate('image', 'url description');
 
         const postService = require("./post.services");
-        return await postService.overlayTranslations(posts, validLocale);
+        const localized = await postService.overlayTranslations(posts, validLocale);
+        return serializePublicPostList(localized);
     }
 
     async getPostsInAnotherCategorySlug(slug, number, locale = "en") {
@@ -91,11 +104,12 @@ class CategoryService extends Service {
             .limit(number)
             .sort({ createdAt: -1 })
             .populate('category', "name")
-            .populate('author', 'username email')
+            .populate('author', PUBLIC_AUTHOR_SELECT)
             .populate('image', 'url description');
 
         const postService = require("./post.services");
-        return await postService.overlayTranslations(posts, validLocale);
+        const localized = await postService.overlayTranslations(posts, validLocale);
+        return serializePublicPostList(localized);
     }
 
     async createCategory({ name, description, background_image }) {

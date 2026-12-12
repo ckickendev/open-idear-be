@@ -40,12 +40,19 @@ export class MongoAIUsageSink implements AILogSink {
           ? entry.tokenUsage.totalTokens
           : inputTokens + outputTokens;
 
+      const resolvedPromptVersion =
+        entry.promptVersion && entry.promptVersion.trim()
+          ? entry.promptVersion.trim()
+          : entry.promptName === "custom"
+            ? "unversioned"
+            : "v1";
+
       // 3. Delegate to AIUsageService
       await aiUsageService.recordUsage({
         userId: entry.userId || null,
         featureId,
         provider: entry.providerId || "default",
-        promptVersion: entry.promptVersion || "v1",
+        promptVersion: resolvedPromptVersion,
         inputTokens,
         outputTokens,
         totalTokens,
@@ -58,7 +65,8 @@ export class MongoAIUsageSink implements AILogSink {
       });
     } catch (err) {
       // Non-blocking: Never let analytics write errors break the primary model response
-      console.error("[MongoAIUsageSink] Failed to persist AI usage event to MongoDB:", err);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[MongoAIUsageSink] Failed to persist AI usage event to MongoDB: ${msg}`);
     }
   }
 }

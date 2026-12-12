@@ -3,9 +3,8 @@ import { z } from "zod";
 import slugify from "slugify";
 import { aiExecutionFacade } from "../../execution";
 
-// Load Mongoose models and Express service singletons safely
+// Load Mongoose models; resolve service singletons lazily at call-time to avoid circular require undefineds
 const { Post, Category } = require("../../../models");
-const { postService, unifiedSearchService } = require("../../../services");
 
 // =============================================================================
 //  1. READ POST TOOL
@@ -28,8 +27,9 @@ export class ReadPostTool implements AITool<{ identifier: string; type: "id" | "
   readonly outputSchema = z.any();
 
   async execute(args: { identifier: string; type: "id" | "slug" }): Promise<any> {
+    const postService = require("../../../services/post.services");
     if (args.type === "id") {
-      return await postService.getPostById(args.identifier);
+      return await postService.getPublicPostById(args.identifier);
     } else {
       return await postService.getPostBySlug(args.identifier);
     }
@@ -40,32 +40,95 @@ export class ReadPostTool implements AITool<{ identifier: string; type: "id" | "
 //  2. SEARCH POST TOOL
 // =============================================================================
 
+export const SEARCH_POST_MAX_QUERY_LENGTH = 100;
+export const SEARCH_POST_DEFAULT_LIMIT = 10;
+export const SEARCH_POST_MAX_LIMIT = 25;
+
+/**
+ * Escapes all regex metacharacters so user-provided text matches literally
+ * and cannot trigger ReDoS or unintended pattern evaluation.
+ */
+export function escapeRegexLiteral(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Validates and normalizes a public search query string.
+ */
+export function normalizeSearchQuery(rawQuery: unknown): string {
+  if (typeof rawQuery !== "string") {
+    throw new Error("Invalid search query: query must be a non-empty string.");
+  }
+  const normalized = rawQuery.trim().replace(/\s+/g, " ");
+  if (!normalized) {
+    throw new Error("Invalid search query: query must not be empty.");
+  }
+  if (normalized.length > SEARCH_POST_MAX_QUERY_LENGTH) {
+    throw new Error(
+      `Invalid search query: query must not exceed ${SEARCH_POST_MAX_QUERY_LENGTH} characters.`
+    );
+  }
+  return normalized;
+}
+
 export class SearchPostTool implements AITool<{ query: string; limit?: number }, any[]> {
   readonly id = "builtin.search-post";
   readonly name = "SearchPost";
-  readonly description = "Search user posts database matching keywords or title query text.";
+  readonly description = "Search published user posts matching keywords or title query text.";
   readonly version = "1.0.0";
   readonly category = "posts";
   readonly tags = ["search", "posts"];
   readonly permissions = { allowedScopes: "*" as const, requiredRole: "public" as const };
 
   readonly inputSchema = z.object({
-    query: z.string().describe("Search query string matching post title or content."),
-    limit: z.number().optional().default(10).describe("Maximum results to return."),
+    query: z
+      .string()
+      .trim()
+      .min(1, "Search query must not be empty.")
+      .max(
+        SEARCH_POST_MAX_QUERY_LENGTH,
+        `Search query must not exceed ${SEARCH_POST_MAX_QUERY_LENGTH} characters.`
+      )
+      .describe("Search query string matching published post title or content."),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(SEARCH_POST_MAX_LIMIT)
+      .optional()
+      .default(SEARCH_POST_DEFAULT_LIMIT)
+      .describe("Maximum results to return (1-25)."),
   });
 
   readonly outputSchema = z.array(z.any());
 
   async execute(args: { query: string; limit?: number }): Promise<any[]> {
-    const limit = args.limit || 10;
+    const normalizedQuery = normalizeSearchQuery(args?.query);
+
+    let limit = SEARCH_POST_DEFAULT_LIMIT;
+    if (args?.limit !== undefined && args?.limit !== null) {
+      const parsed = Number(args.limit);
+      if (!Number.isFinite(parsed) || parsed < 1) {
+        throw new Error(
+          `Invalid search limit: must be an integer between 1 and ${SEARCH_POST_MAX_LIMIT}.`
+        );
+      }
+      limit = Math.min(Math.floor(parsed), SEARCH_POST_MAX_LIMIT);
+    }
+
+    const safePattern = escapeRegexLiteral(normalizedQuery);
+
     return await Post.find({
+      published: true,
       del_flag: 0,
       $or: [
-        { title: { $regex: args.query, $options: "i" } },
-        { content: { $regex: args.query, $options: "i" } },
+        { title: { $regex: safePattern, $options: "i" } },
+        { content: { $regex: safePattern, $options: "i" } },
       ],
     })
-      .populate("category", "name")
+      .select("_id title slug description category tags image published readtime createdAt updatedAt")
+      .populate("category", "name slug")
+      .sort({ createdAt: -1 })
       .limit(limit)
       .lean();
   }
@@ -93,6 +156,7 @@ export class SearchMediaTool implements AITool<{ query: string; page?: number; l
   readonly outputSchema = z.array(z.any());
 
   async execute(args: { query: string; page?: number; limit?: number }, context: ToolContext): Promise<any[]> {
+    const { unifiedSearchService } = require("../../../services");
     const userId = context.user?.id || "";
     return await unifiedSearchService.search(userId, args.query, args.page, args.limit);
   }
@@ -190,9 +254,10 @@ export class SearchCategoryTool implements AITool<{ nameQuery: string }, any[]> 
   readonly outputSchema = z.array(z.any());
 
   async execute(args: { nameQuery: string }): Promise<any[]> {
+    const safeNamePattern = escapeRegexLiteral(normalizeSearchQuery(args?.nameQuery));
     return await Category.find({
-      name: { $regex: args.nameQuery, $options: "i" },
-      del_flag: { $ne: 1 },
+      name: { $regex: safeNamePattern, $options: "i" },
+      del_flag: 0,
     }).lean();
   }
 }

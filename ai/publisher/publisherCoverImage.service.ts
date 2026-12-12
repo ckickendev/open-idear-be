@@ -44,14 +44,14 @@ export class PublisherCoverImageService {
     // 1. Try finding high-resolution real stock photo on Internet/Unsplash first if source === "internet"
     if (source === "internet") {
       try {
-        const stockResults = await imageSearchService.search({
-          query: title,
+        const stockResults = await imageSearchService.searchImages({
+          query: String(title || "").trim(),
           limit: 4,
           orientation: "landscape",
           userId,
         });
 
-        if (stockResults && stockResults.length > 0) {
+        if (Array.isArray(stockResults) && stockResults.length > 0) {
           const best = stockResults[0];
           return {
             _id: best.id,
@@ -67,7 +67,7 @@ export class PublisherCoverImageService {
           };
         }
       } catch (searchErr: any) {
-        console.warn(`[PublisherCoverImageService] Stock photo search warning: ${searchErr.message}`);
+        console.warn(`[PublisherCoverImageService] Stock photo search warning: ${searchErr?.message || searchErr}`);
       }
     }
 

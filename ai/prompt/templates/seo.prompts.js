@@ -1,4 +1,7 @@
 /**
+ * @deprecated Legacy scaffold — superseded by `src/ai/prompts/seo.v1.md` / `publisher-seo.v1.md` and `PromptRegistry`.
+ * Kept only for backward path reference; contains no runtime exports.
+ *
  * ai/prompt/templates/seo.prompts.js
  *
  * Responsibility:

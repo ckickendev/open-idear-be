@@ -30,7 +30,7 @@ class AuthController extends Controller {
     const token = await authServices.generateToken(payload);
     const refreshToken = await authServices.generateRefreshToken(payload);
 
-    ConsoleLogger.info(token);
+    ConsoleLogger.info(`Login success for user ${_id}`);
     return res.status(200).json({
       message: "Login Success",
       data: {

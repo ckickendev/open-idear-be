@@ -45,7 +45,7 @@ export class GeminiImageGenerator implements ImageGenerator {
 
       for (const model of geminiImageModels) {
         try {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
           const response = await axios.post(
             url,
             {
@@ -59,7 +59,10 @@ export class GeminiImageGenerator implements ImageGenerator {
               },
             },
             {
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey,
+              },
               timeout: 60_000,
               signal: request.signal as any,
             }
@@ -102,7 +105,7 @@ export class GeminiImageGenerator implements ImageGenerator {
 
       // Fallback attempt: Imagen 3 predict endpoint
       try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${apiKey}`;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict`;
         const ratioMap: Record<string, string> = {
           "1:1": "1:1",
           "16:9": "16:9",
@@ -121,7 +124,10 @@ export class GeminiImageGenerator implements ImageGenerator {
             },
           },
           {
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
             timeout: 60_000,
             signal: request.signal as any,
           }

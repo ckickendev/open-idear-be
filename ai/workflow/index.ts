@@ -156,3 +156,44 @@ export {
   type SEOIssue,
   type CategoryMatch,
 } from "./smartPublish.schema";
+
+export {
+  ContentGenerationOrchestrator,
+  contentGenerationOrchestrator,
+  type TopicGenerationInput,
+  type BriefGenerationInput,
+  type OutlineGenerationInput,
+  type ContentGenerationResult,
+} from "./contentGeneration.orchestrator";
+
+export {
+  CanonicalPublishingPipeline,
+  canonicalPublishingPipeline,
+  type CanonicalSmartFillResult,
+} from "./publishingPipeline";
+
+export {
+  CHECKPOINT_SCHEMA_VERSION,
+  MAX_CHECKPOINT_BYTES,
+  VALID_JOB_TRANSITIONS,
+  InvalidJobTransitionError,
+  CheckpointIntegrityError,
+  assertValidJobTransition,
+  validateCheckpointPayload,
+  toSafeJobStatusView,
+  type AIJobStatus,
+  type WorkflowType,
+  type WorkflowStageName,
+  type WorkflowCheckpointPayload,
+} from "./workflowCheckpoint.schema";
+
+export {
+  WorkflowCheckpointService,
+  workflowCheckpointService,
+  StaleWorkerError,
+  JobRecoveryError,
+  computeWorkflowFingerprint,
+  computeStageIdempotencyKey,
+  isPermanentWorkflowError,
+  type WorkerLease,
+} from "./workflowCheckpoint.service";

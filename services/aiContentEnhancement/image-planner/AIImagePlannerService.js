@@ -1,4 +1,5 @@
 const { providerRegistry } = require("../../../ai/provider");
+const { executeProviderWithPolicy } = require("../../../ai/execution/retryPolicy");
 const { aiLogger } = require("../../../ai/telemetry");
 const { ImagePlanSchema } = require("../schemas");
 const { imagePlannerPromptDefinition } = require("./imagePlanner.prompt");
@@ -41,13 +42,33 @@ class AIImagePlannerService {
       { role: "user", content: userMessageContent },
     ];
 
-    // 3. Execute LLM Call
+    // 3. Execute LLM Call under unified retry + concurrency governance
+    const governedUserId =
+      input.userId && String(input.userId) !== "system" ? String(input.userId) : undefined;
     try {
-      const jsonResult = await provider.generateJSON(messages, {
-        model: "fast",
-        temperature: imagePlannerPromptDefinition.metadata.temperature,
-        maxOutputTokens: imagePlannerPromptDefinition.metadata.maxTokens,
-      });
+      const jsonResult = await executeProviderWithPolicy(
+        ({ signal }) =>
+          provider.generateJSON(messages, {
+            model: "fast",
+            temperature: imagePlannerPromptDefinition.metadata.temperature,
+            maxOutputTokens: imagePlannerPromptDefinition.metadata.maxTokens,
+            signal,
+          }),
+        {
+          maxAttempts: 2,
+          attemptTimeoutMs: 30000,
+          maxTotalDurationMs: 45000,
+          userId: governedUserId,
+          workload: "ai_text",
+          signal: input.signal,
+          metadata: {
+            featureId: "content_enhancement",
+            provider: provider.id,
+            model: "fast",
+            operation: "AIImagePlannerService.plan",
+          },
+        }
+      );
 
       if (!jsonResult || !jsonResult.data) {
         throw new Error("Failed to receive structured response from AI provider");

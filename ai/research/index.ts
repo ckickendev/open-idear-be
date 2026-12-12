@@ -1,0 +1,148 @@
+// =============================================================================
+//  AI RESEARCH MODULE — BARREL EXPORT (Sprint 4 WP6.1 + WP6.2)
+//  ai/research/index.ts
+// =============================================================================
+
+export {
+  MAX_REDIRECT_HOPS,
+  MAX_RESPONSE_BYTES,
+  DEFAULT_CONNECT_TIMEOUT_MS,
+  DEFAULT_TOTAL_TIMEOUT_MS,
+  DEFAULT_MAX_CONCURRENT_FETCHES,
+  MAX_EXTRACTED_TEXT_CHARS,
+  SafeWebFetchError,
+  SafeWebFetcher,
+  safeWebFetcher,
+  createPinnedLookup,
+  defaultPinnedHttpRequest,
+  isProhibitedIPv4,
+  isProhibitedIPv6,
+  isProhibitedIp,
+  validateCandidateUrl,
+  extractReadablePage,
+  type SafeFetchErrorCode,
+  type DnsAddress,
+  type DnsLookupFn,
+  type RawHttpResponse,
+  type RawHttpRequestFn,
+  type ExtractedWebPage,
+} from "./safeWebFetcher";
+
+export {
+  MAX_SEARCH_RESULTS,
+  DEFAULT_SEARCH_TIMEOUT_MS,
+  MAX_SEARCH_ATTEMPTS,
+  WebSearchError,
+  UnconfiguredWebSearchProvider,
+  TavilyWebSearchProvider,
+  WebSearchProviderRegistry,
+  webSearchProviderRegistry,
+  normalizeCanonicalUrl,
+  normalizeSearchResults,
+  type WebSearchErrorCode,
+  type WebSearchResultItem,
+  type WebSearchRequest,
+  type WebSearchResponse,
+  type WebSearchProvider,
+} from "./webSearch.provider";
+
+export {
+  RESEARCH_REPORT_SCHEMA_VERSION,
+  MAX_RESEARCH_SOURCES,
+  MAX_RESEARCH_FINDINGS,
+  MAX_SOURCE_TITLE_LEN,
+  MAX_SOURCE_SNIPPET_LEN,
+  MAX_SOURCE_EXCERPT_LEN,
+  MAX_EVIDENCE_SNIPPET_LEN,
+  MAX_UNCERTAINTY_NOTE_LEN,
+  MAX_CONFLICT_EXPLANATION_LEN,
+  MIN_USABLE_EVIDENCE_CHARS,
+  MAX_RESEARCH_REPORT_BYTES,
+  ResearchRetrievalStatusEnum,
+  FindingClassificationEnum,
+  ResearchReportStatusEnum,
+  ResearchSourceSchema,
+  ResearchFindingSchema,
+  ResearchValidationStatsSchema,
+  ResearchValidationSummarySchema,
+  ResearchReportSchema,
+  hasUsableEvidenceContent,
+  sanitizeAndValidateFindings,
+  validateResearchReport,
+  type ResearchRetrievalStatus,
+  type FindingClassification,
+  type ResearchReportStatus,
+  type ResearchSource,
+  type ResearchFinding,
+  type ResearchValidationStats,
+  type ResearchValidationSummary,
+  type ResearchReport,
+} from "./evidence.schema";
+
+export {
+  GROUNDED_RESEARCH_MARKER,
+  sanitizeUntrustedSnippetForPrompt,
+  EvidenceValidationService,
+  evidenceValidationService,
+  type EvidenceValidationResult,
+  type RawFindingCandidate,
+} from "./evidenceValidator.service";
+
+export {
+  FACT_CHECK_REPORT_SCHEMA_VERSION,
+  MAX_FACT_CHECK_CLAIMS,
+  MAX_CLAIM_TEXT_LEN,
+  MAX_CLAIM_CONTEXT_LEN,
+  MAX_EVIDENCE_EXPLANATION_LEN,
+  MAX_REVISION_SUGGESTION_LEN,
+  MAX_FACT_CHECK_REPORT_BYTES,
+  ClaimCategoryEnum,
+  FactCheckClassificationEnum,
+  FactCheckStatusEnum,
+  ExtractedClaimSchema,
+  FactCheckClaimResultSchema,
+  FactCheckCountsSchema,
+  FactCheckReportSchema,
+  type ClaimCategory,
+  type FactCheckClassification,
+  type FactCheckStatus,
+  type ExtractedClaim,
+  type FactCheckClaimResult,
+  type FactCheckCounts,
+  type FactCheckReport,
+} from "./factCheck.schema";
+
+export {
+  AEO_REPORT_SCHEMA_VERSION,
+  MAX_AEO_REPORT_BYTES,
+  MAX_AEO_ISSUES,
+  MAX_AEO_REVISIONS,
+  AEO_SCORE_DISCLAIMER,
+  AEO_DIMENSION_WEIGHTS,
+  AEODimensionEnum,
+  AEOIssueSchema,
+  AEOScoreEntrySchema,
+  AEOSchemaRecommendationSchema,
+  AEORevisionSuggestionSchema,
+  AEOReportSchema,
+  validateAEOReport,
+  type AEODimension,
+  type AEOIssue,
+  type AEOScoreEntry,
+  type AEOSchemaRecommendation,
+  type AEORevisionSuggestion,
+  type AEOReport,
+} from "./aeo.schema";
+
+export {
+  AEOAnalyzerService,
+  aeoAnalyzerService,
+  type AEOAnalysisInput,
+} from "./aeoAnalyzer.service";
+
+export {
+  isNonFactualStatement,
+  FactCheckValidationService,
+  factCheckValidationService,
+  type RawFactCheckClaimCandidate,
+} from "./factCheckValidator.service";

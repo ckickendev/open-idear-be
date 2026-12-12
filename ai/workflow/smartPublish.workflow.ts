@@ -29,6 +29,11 @@ interface SmartPublishWorkflowInput {
   readonly title: string;
   readonly content: string;
   readonly userId: string;
+  readonly articleId?: string;
+  readonly locale?: string;
+  readonly brandVoice?: Record<string, any>;
+  readonly brandVoiceId?: string;
+  readonly requestId?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -43,8 +48,16 @@ export class SmartPublishWorkflow {
    * Runs AI tasks concurrently and utility tasks synchronously.
    */
   async execute(input: SmartPublishWorkflowInput): Promise<SmartPublishResult> {
+    input.signal?.throwIfAborted();
     const startTime = Date.now();
     const taskErrors: TaskError[] = [];
+
+    const taskContextOpts = {
+      ...(input.locale ? { locale: input.locale } : {}),
+      ...(input.brandVoice !== undefined ? { brandVoice: input.brandVoice } : {}),
+      ...(input.brandVoiceId !== undefined ? { brandVoiceId: input.brandVoiceId } : {}),
+      featureId: "smart_publish_fill",
+    };
 
     let description: string | null = null;
     let tags: string[] | null = null;
@@ -57,9 +70,9 @@ export class SmartPublishWorkflow {
     // ── Phase 1: Concurrent AI Tasks ──────────────────────────────────────
 
     const [descResult, tagsResult, categoryResult] = await Promise.allSettled([
-      generateDescription(input.title, input.content, input.signal),
-      suggestTags(input.title, input.content, input.signal),
-      detectCategory(input.title, input.content, input.signal),
+      generateDescription(input.title, input.content, input.signal, input.userId, taskContextOpts),
+      suggestTags(input.title, input.content, input.signal, input.userId, taskContextOpts),
+      detectCategory(input.title, input.content, input.signal, input.userId, taskContextOpts),
     ]);
 
     // Collect description

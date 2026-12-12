@@ -1,10 +1,33 @@
 const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
-const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
+const { formatSafeError } = require("../utils/sanitizeError");
+const { AuthMiddleware, AdminMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
+const {
+  AI_INPUT_LIMITS,
+  validateRequiredString,
+  validateOptionalString,
+  validateArrayBounds,
+  validateAndNormalizeContentBrief,
+  validateAndNormalizeContentIdea,
+  isValidObjectId,
+  verifyPostOwnership,
+  getSafeErrorMessage,
+} = require("../utils/aiInputValidation");
 const { mediaSearchLimiter } = require("../middlewares/mediaRateLimit.middleware");
+const {
+  aiTextLimiter,
+  aiContentStudioLimiter,
+  aiImageGenLimiter,
+} = require("../middlewares/aiRateLimit.middleware");
 const { buildSearchQuery } = require("../services/imageSearch/searchQueryBuilder");
 const { CreateArticlePlanningWorkflow, CreateArticleWorkflow, ArticleTranslationWorkflow, WriterAgent, diagramAgent, PublisherOrchestrator, PublisherCoverImageService, BrandVoiceService, InternalLinkAgent, aiFeatureRegistry, ideaGeneratorService, briefGeneratorService, outlineGeneratorService, contentInventoryService } = require("../ai");
+const { outlineAgent, createExecutionContext } = require("../ai/agent");
+const {
+  workflowCheckpointService,
+  toSafeJobStatusView,
+} = require("../ai/workflow");
+const { AIJob } = require("../models");
 const { ContentStructureService } = require("../ai/content/contentStructure.service");
 const { PublisherPipelineWorkflow } = require("../ai/workflow/publisherPipeline.workflow");
 const { aiImageGenerationOrchestratorService } = require("../services/aiImageGeneration.services");
@@ -15,7 +38,15 @@ const { imageImportService } = require("../services/imageImport.service");
 const { visualClassifierService } = require("../ai/visual-intelligence/visualClassifier.service");
 const { batchVisualService } = require("../services/batchVisual.service");
 const { visualAnalyticsService } = require("../services/visualAnalytics.service");
-const { Post, ArticleVersion } = require("../models");
+const { Post, PostTranslation, ArticleVersion } = require("../models");
+const {
+  stripHtmlToPlainText,
+  calculateReadTime,
+  normalizeSeoMetadata,
+  sanitizeAiContext,
+  normalizeHeroMetadata,
+  sanitizeArticleHtml,
+} = require("../utils/articleContract");
 const mongoose = require("mongoose");
 const { default: slugify } = require("slugify");
 const fs = require("fs").promises;
@@ -57,23 +88,16 @@ class AIController extends Controller {
     const { topic, audience, goal, tone, length, category } = req.body;
 
     // 1. Validate request parameters
-    if (!topic || !topic.trim()) {
-      return res.status(400).json({ error: "topic is required" });
-    }
-    if (!audience || !audience.trim()) {
-      return res.status(400).json({ error: "audience is required" });
-    }
-    if (!goal || !goal.trim()) {
-      return res.status(400).json({ error: "goal is required" });
-    }
-    if (!tone || !tone.trim()) {
-      return res.status(400).json({ error: "tone is required" });
-    }
-    if (!length || !length.trim()) {
-      return res.status(400).json({ error: "length is required" });
-    }
-    if (!category || !category.trim()) {
-      return res.status(400).json({ error: "category is required" });
+    const validationErr =
+      validateRequiredString(topic, "topic", AI_INPUT_LIMITS.SHORT_TEXT) ||
+      validateRequiredString(audience, "audience", AI_INPUT_LIMITS.SHORT_TEXT) ||
+      validateRequiredString(goal, "goal", AI_INPUT_LIMITS.SHORT_TEXT) ||
+      validateRequiredString(tone, "tone", 100) ||
+      validateRequiredString(length, "length", 100) ||
+      validateRequiredString(category, "category", 120) ||
+      validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT);
+    if (validationErr) {
+      return res.status(400).json({ error: validationErr });
     }
 
     // 2. Resolve feature and execute planning workflow
@@ -91,9 +115,12 @@ class AIController extends Controller {
       category: category.trim(),
       language: validatedLocale,
     }, {
+      ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
+      ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
       context: {
         language: validatedLocale,
         userPreference: req.body.userPreference || "",
+        userId: req.userInfo?._id?.toString(),
         featureId: feature.id,
         telemetryKey: feature.telemetryKey,
       }
@@ -118,17 +145,26 @@ class AIController extends Controller {
    * Triggers the article writing and compilation workflow.
    */
   writeArticle = asyncHandler(async (req, res) => {
-    const { plan, additionalInstructions } = req.body;
+    const { plan, outline, brief, additionalInstructions } = req.body;
 
-    // 1. Validate request parameters
-    if (!plan) {
-      return res.status(400).json({ error: "plan is required" });
+    const hasOutline = outline && typeof outline === "object" && !Array.isArray(outline);
+    const hasPlan = plan && typeof plan === "object" && !Array.isArray(plan);
+
+    // 1. Validate request parameters (accepts canonical ContentOutline or legacy PlannerOutline)
+    if (!hasOutline && !hasPlan) {
+      return res.status(400).json({ error: "outline or plan is required" });
     }
-    if (!plan.title || !plan.title.trim()) {
-      return res.status(400).json({ error: "plan.title is required" });
-    }
-    if (!Array.isArray(plan.outline) || plan.outline.length === 0) {
-      return res.status(400).json({ error: "plan.outline is required and must be a non-empty array" });
+    const writeErr = hasOutline
+      ? validateRequiredString(outline.title, "outline.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+        validateArrayBounds(outline.sections, "outline.sections", { required: true, min: 1, max: 50 }) ||
+        validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+        validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT)
+      : validateRequiredString(plan.title, "plan.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+        validateArrayBounds(plan.outline, "plan.outline", { required: true, min: 1, max: 50 }) ||
+        validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+        validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT);
+    if (writeErr) {
+      return res.status(400).json({ error: writeErr });
     }
 
     // 2. Resolve feature and execute writing workflow
@@ -138,13 +174,17 @@ class AIController extends Controller {
     const feature = aiFeatureRegistry.get("article_writer");
     const workflow = new CreateArticleWorkflow();
     const result = await workflow.execute({
-      plan,
+      ...(hasOutline ? { outline } : { plan }),
+      ...(brief && typeof brief === "object" ? { brief } : {}),
       additionalInstructions: additionalInstructions || "",
       language: validatedLocale,
     }, {
+      ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
+      ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
       context: {
         language: validatedLocale,
         userPreference: req.body.userPreference || "",
+        userId: req.userInfo?._id?.toString(),
         featureId: feature.id,
         telemetryKey: feature.telemetryKey,
       }
@@ -171,58 +211,81 @@ class AIController extends Controller {
    * Supports client connection close cancellation via AbortSignal.
    */
   streamArticle = asyncHandler(async (req, res) => {
-    const { plan, additionalInstructions } = req.body;
+    const { plan, outline, brief, additionalInstructions } = req.body;
 
-    // 1. Validate request parameters
-    if (!plan) {
-      return res.status(400).json({ error: "plan is required" });
-    }
-    if (!plan.title || !plan.title.trim()) {
-      return res.status(400).json({ error: "plan.title is required" });
-    }
-    if (!Array.isArray(plan.outline) || plan.outline.length === 0) {
-      return res.status(400).json({ error: "plan.outline is required and must be a non-empty array" });
-    }
+    const hasOutline = outline && typeof outline === "object" && !Array.isArray(outline);
+    const hasPlan = plan && typeof plan === "object" && !Array.isArray(plan);
 
-    // 2. Set event stream headers
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
-    res.setHeader("Connection", "keep-alive");
-    res.flushHeaders(); // Ensure headers are sent immediately
+    // 1. Validate request parameters (accepts canonical ContentOutline or legacy PlannerOutline)
+    if (!hasOutline && !hasPlan) {
+      return res.status(400).json({ error: "outline or plan is required" });
+    }
+    const writeErr = hasOutline
+      ? validateRequiredString(outline.title, "outline.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+        validateArrayBounds(outline.sections, "outline.sections", { required: true, min: 1, max: 50 }) ||
+        validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+        validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT)
+      : validateRequiredString(plan.title, "plan.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+        validateArrayBounds(plan.outline, "plan.outline", { required: true, min: 1, max: 50 }) ||
+        validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+        validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT);
+    if (writeErr) {
+      return res.status(400).json({ error: writeErr });
+    }
 
     const abortController = new AbortController();
 
     // Bind connection close to abort signal for cooperative cancellation
-    req.on("close", () => {
-      console.log("[AIController] Client closed connection, aborting writing stream...");
-      abortController.abort();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        console.log("[AIController] Client closed connection, aborting writing stream...");
+        abortController.abort();
+      }
     });
 
-    // 3. Instantiate WriterAgent
+    // 2. Instantiate WriterAgent
     const targetLocale = (req.body.language || req.body.locale || req.headers["x-locale"] || "en").toLowerCase();
     const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
     const langLabel = validatedLocale === "vi" ? "Vietnamese (Tiếng Việt)" : "English";
     const agent = new WriterAgent();
+    const userId = req.userInfo?._id?.toString();
+
+    let sseStarted = false;
+    const ensureSseHeaders = () => {
+      if (sseStarted || res.headersSent) return;
+      sseStarted = true;
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.flushHeaders();
+    };
 
     try {
       const stream = agent.executeStream({
-        plan,
+        ...(hasOutline ? { outline } : { plan }),
+        ...(brief && typeof brief === "object" ? { brief } : {}),
         additionalInstructions: `${additionalInstructions || ""}\n\nCRITICAL LANGUAGE REQUIREMENT: Write the ENTIRE article strictly in ${langLabel}. All section headings, paragraphs, bullet points, callouts, and explanations must strictly match ${langLabel}. Do NOT mix English and Vietnamese.`,
         language: validatedLocale,
       }, {
         promptVersionOverride: "v2", // Force text-only markdown prompt (writer.v2.md)
         maxTokensOverride: 8192, // High token output cap for full 15-section articles
         signal: abortController.signal,
+        userId,
+        ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
+        ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
         context: {
           language: validatedLocale,
           userPreference: req.body.userPreference || "",
+          userId,
         }
       });
 
       for await (const chunk of stream) {
+        ensureSseHeaders();
         res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
       }
 
+      ensureSseHeaders();
       res.write("data: [DONE]\n\n");
       res.end();
     } catch (err) {
@@ -231,10 +294,25 @@ class AIController extends Controller {
         if (!res.writableEnded) res.end();
         return;
       }
-      console.error("[AIController] Streaming failure encountered:", err);
+      console.error(`[AIController] Streaming failure encountered: ${formatSafeError(err)}`);
+
+      // If SSE headers have NOT been sent yet, return a proper HTTP status (e.g., 429 ConcurrencyLimitError)
+      if (!res.headersSent) {
+        const status = typeof err?.status === "number" && err.status >= 400 && err.status < 600 ? err.status : 500;
+        if (typeof err?.retryAfterSeconds === "number" && err.retryAfterSeconds > 0) {
+          res.setHeader("Retry-After", String(err.retryAfterSeconds));
+        }
+        return res.status(status).json({
+          status: "error",
+          ...(err?.code ? { code: err.code } : {}),
+          error: getSafeErrorMessage(err, "Streaming failed"),
+          ...(typeof err?.retryAfterSeconds === "number" ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
+        });
+      }
+
       if (!res.writableEnded) {
         try {
-          res.write(`data: ${JSON.stringify({ error: err.message || "Streaming failed" })}\n\n`);
+          res.write(`data: ${JSON.stringify({ error: getSafeErrorMessage(err, "Streaming failed") })}\n\n`);
           res.end();
         } catch {
           // Socket already closed
@@ -288,6 +366,7 @@ class AIController extends Controller {
 
     const feature = aiFeatureRegistry.get("article_translate");
     const workflow = new ArticleTranslationWorkflow();
+    const userId = req.userInfo?._id?.toString();
     const result = await workflow.execute(
       {
         sourceLocale: src,
@@ -298,8 +377,12 @@ class AIController extends Controller {
         additionalInstructions: additionalInstructions.trim(),
       },
       {
+        ...(userId && { userId }),
+        ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
+        ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
         context: {
           language: tgt,
+          ...(userId && { userId }),
           featureId: feature.id,
           telemetryKey: feature.telemetryKey,
         },
@@ -351,6 +434,11 @@ class AIController extends Controller {
    *   folderId         string (optional — save into a folder)
    */
   generateImage = asyncHandler(async (req, res) => {
+    const userId = req.userInfo?._id;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+
     const {
       prompt,
       negativePrompt,
@@ -359,7 +447,7 @@ class AIController extends Controller {
       count,
       providerId,
       folderId,
-    } = req.body;
+    } = req.body || {};
 
     // Validate
     if (!prompt || !String(prompt).trim()) {
@@ -383,7 +471,7 @@ class AIController extends Controller {
     const safeCount = Math.min(Math.max(1, parseInt(count) || 1), 4);
 
     const result = await aiImageGenerationOrchestratorService.generateAndSave(
-      req.user._id,
+      userId,
       {
         prompt: String(prompt).trim(),
         negativePrompt: negativePrompt ? String(negativePrompt).trim() : undefined,
@@ -427,7 +515,12 @@ class AIController extends Controller {
    *   customPrompt   string                   (change-style — optional)
    */
   editImage = asyncHandler(async (req, res) => {
-    const { sourceMediaId, operation, ...rest } = req.body;
+    const userId = req.userInfo?._id;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+
+    const { sourceMediaId, operation, ...rest } = req.body || {};
 
     if (!sourceMediaId || !String(sourceMediaId).trim()) {
       return res.status(400).json({ error: "sourceMediaId is required" });
@@ -502,7 +595,7 @@ class AIController extends Controller {
     }
 
     const result = await aiImageEditingOrchestratorService.editAndSave(
-      req.user._id,
+      userId,
       { sourceMediaId: String(sourceMediaId).trim(), params }
     );
 
@@ -543,7 +636,8 @@ class AIController extends Controller {
     const result = await diagramAgent.generate({
       editorContent,
       diagramType,
-      additionalInstructions
+      additionalInstructions,
+      userId: req.userInfo?._id?.toString(),
     });
 
     res.json({
@@ -554,11 +648,14 @@ class AIController extends Controller {
 
   /**
    * GET /ai/v1/telemetry
-   * Aggregates AI system stats from logs/ai.log.
+   * Aggregates AI system stats from recent bounded tail of ai.log (Admin only).
    */
   getTelemetry = asyncHandler(async (req, res) => {
-    const logPath = path.resolve(process.cwd(), "logs/ai.log");
-    
+    const defaultDir = process.env.LOG_DIR
+      ? path.resolve(process.env.LOG_DIR)
+      : path.resolve(__dirname, "../logs");
+    const logPath = path.join(defaultDir, "ai.log");
+
     let totalRequests = 0;
     let successfulRequests = 0;
     let failedRequests = 0;
@@ -568,7 +665,26 @@ class AIController extends Controller {
     const recentRequests = [];
 
     try {
-      const content = await fs.readFile(logPath, "utf-8");
+      const stat = await fs.stat(logPath);
+      const maxReadBytes = 1024 * 1024; // Cap read at 1 MB tail to prevent OOM
+      const startOffset = Math.max(0, stat.size - maxReadBytes);
+      const readLen = stat.size - startOffset;
+
+      let content = "";
+      if (readLen > 0) {
+        const handle = await fs.open(logPath, "r");
+        try {
+          const buffer = Buffer.alloc(readLen);
+          await handle.read(buffer, 0, readLen, startOffset);
+          content = buffer.toString("utf-8");
+          if (startOffset > 0) {
+            const firstNewline = content.indexOf("\n");
+            content = firstNewline !== -1 ? content.slice(firstNewline + 1) : "";
+          }
+        } finally {
+          await handle.close();
+        }
+      }
       const lines = content.split("\n").filter(line => line.trim());
       
       lines.forEach((line) => {
@@ -634,10 +750,18 @@ class AIController extends Controller {
    */
   enhanceContent = asyncHandler(async (req, res) => {
     const { _id: userId } = req.userInfo;
-    const { markdown, options } = req.body;
+    const { markdown, options } = req.body || {};
 
-    if (!markdown || !markdown.trim()) {
-      return res.status(400).json({ error: "markdown content is required" });
+    const markdownErr = validateRequiredString(markdown, "markdown", AI_INPUT_LIMITS.DOCUMENT_TEXT);
+    if (markdownErr) {
+      return res.status(400).json({ error: markdownErr });
+    }
+
+    if (options?.postId) {
+      const ownership = await verifyPostOwnership(options.postId, userId);
+      if (!ownership.ok) {
+        return res.status(ownership.status).json({ error: ownership.error });
+      }
     }
 
     const feature = aiFeatureRegistry.get("content_enhancement");
@@ -738,11 +862,26 @@ class AIController extends Controller {
       length,
       category,
       additionalInstructions,
+      brandVoice,
+      brandVoiceId,
+      language,
+      locale,
     } = req.body;
 
     if (!topic || !topic.trim()) {
       return res.status(400).json({ error: "topic is required" });
     }
+
+    const verifiedUserId = req.userInfo?._id?.toString();
+    const targetLocale = (language || locale || req.headers["x-locale"] || "en").toLowerCase();
+    const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+
+    // Validate/authorize explicit BrandVoice upfront so cross-user/invalid profiles fail closed
+    const resolvedBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: verifiedUserId,
+      brandVoice,
+      brandVoiceId,
+    });
 
     const feature = aiFeatureRegistry.get("publish_by_ai");
     const abortController = new AbortController();
@@ -758,6 +897,10 @@ class AIController extends Controller {
         length: length || "medium",
         category: category || "general",
         additionalInstructions: additionalInstructions || "",
+        language: validatedLocale,
+        userId: verifiedUserId,
+        featureId: feature.id,
+        ...(resolvedBrandVoice !== undefined && { brandVoice: resolvedBrandVoice }),
       },
       abortController.signal
     );
@@ -782,11 +925,30 @@ class AIController extends Controller {
    * State Machine: IDLE → PLANNING → WRITING → SEO → VALIDATING → DONE
    */
   publishMultiAgent = asyncHandler(async (req, res) => {
-    const { topic, audience, additionalInstructions, coverSource } = req.body;
+    const {
+      topic,
+      audience,
+      additionalInstructions,
+      coverSource,
+      brandVoice,
+      brandVoiceId,
+      language,
+      locale,
+    } = req.body;
 
     if (!topic || !topic.trim()) {
       return res.status(400).json({ error: "topic is required" });
     }
+
+    const verifiedUserId = req.userInfo?._id?.toString();
+    const targetLocale = (language || locale || req.headers["x-locale"] || "en").toLowerCase();
+    const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+
+    const resolvedBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: verifiedUserId,
+      brandVoice,
+      brandVoiceId,
+    });
 
     const abortController = new AbortController();
     req.on("close", () => abortController.abort());
@@ -797,7 +959,10 @@ class AIController extends Controller {
         topic: topic.trim(),
         audience: audience || "developers",
         additionalInstructions: additionalInstructions || "",
+        userId: verifiedUserId,
+        locale: validatedLocale,
         coverSource: coverSource || "internet",
+        ...(resolvedBrandVoice !== undefined && { brandVoice: resolvedBrandVoice }),
       },
       abortController.signal
     );
@@ -877,11 +1042,18 @@ class AIController extends Controller {
    */
   oneClickPublish = asyncHandler(async (req, res) => {
     const { _id: userId } = req.userInfo;
-    const { topic, audience, tone, length, additionalInstructions } = req.body;
+    const { topic, audience, tone, length, additionalInstructions, coverSource, brandVoice, brandVoiceId } = req.body;
 
     if (!topic || !topic.trim()) {
       return res.status(400).json({ error: "topic is required" });
     }
+
+    // Validate/authorize explicit BrandVoice upfront so invalid/unauthorized profiles return 400/403/404
+    const resolvedBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: userId ? userId.toString() : undefined,
+      brandVoice,
+      brandVoiceId,
+    });
 
     const abortController = new AbortController();
     req.on("close", () => abortController.abort());
@@ -893,6 +1065,8 @@ class AIController extends Controller {
         audience: audience || "developers",
         additionalInstructions: additionalInstructions || "",
         userId: userId ? userId.toString() : undefined,
+        coverSource: coverSource || "internet",
+        ...(resolvedBrandVoice !== undefined && { brandVoice: resolvedBrandVoice }),
       },
       abortController.signal
     );
@@ -920,6 +1094,11 @@ class AIController extends Controller {
 
     const postId = new mongoose.Types.ObjectId();
     const blocks = resultContext.writerOutput?.blocks || [];
+    const targetLocale = ["en", "vi"].includes(req.body?.language)
+      ? req.body.language
+      : ["en", "vi"].includes(req.body?.locale)
+      ? req.body.locale
+      : "en";
 
     // Clean up headings in markdown before parsing to HTML
     let cleanedMarkdown = rawMarkdown
@@ -929,12 +1108,28 @@ class AIController extends Controller {
       .replace(/^(#{1,6})\s+(?:#{1,6}\s+)+/gm, "$1 ")
       .trim();
 
-    const initialHtml = cleanedMarkdown ? marked.parse(cleanedMarkdown) : "";
-    const cleanText = cleanedMarkdown
-      .replace(/#{1,6}\s+/g, "")
-      .replace(/[*_`~]/g, "")
-      .replace(/\n+/g, " ")
-      .trim();
+    const initialHtml = cleanedMarkdown
+      ? sanitizeArticleHtml(marked.parse(cleanedMarkdown))
+      : "";
+    const cleanText = stripHtmlToPlainText(initialHtml || cleanedMarkdown);
+    const readtime = calculateReadTime(cleanText);
+    const description = (resultContext.seo?.metaDescription || "").trim();
+
+    const rawCoverInput = resultContext.coverImage?._id
+      ? resultContext.coverImage
+      : resultContext.coverImage?.url || undefined;
+    const heroMeta = normalizeHeroMetadata(undefined, rawCoverInput, postTitle);
+    const seoMeta = normalizeSeoMetadata(resultContext.seo, description);
+    const safeAiContext = sanitizeAiContext({
+      plannerOutput: resultContext.plan,
+      writerOutput: {
+        wordCount: resultContext.writerOutput?.wordCount,
+        estimatedReadingTime: readtime,
+      },
+      generation: {
+        generatedAt: new Date().toISOString(),
+      },
+    });
 
     // Create immutable initial ArticleVersion with source = ai
     const initialVersion = await ArticleVersion.create({
@@ -949,22 +1144,65 @@ class AIController extends Controller {
       createdAt: new Date(),
     });
 
-    const draftPost = await Post.create({
-      _id: postId,
-      title: postTitle,
-      slug: postSlug,
-      description: resultContext.seo?.metaDescription || "",
-      content: initialHtml,
-      markdown: rawMarkdown,
-      text: cleanText,
-      blocks,
-      contentVersion: "blocks-v1",
-      published: false, // Save as Draft
-      author: userId,
-      image: resultContext.coverImage?._id ? resultContext.coverImage._id : undefined,
-      currentVersionId: initialVersion._id,
-      latestVersion: "1.0",
-    });
+    // Human-in-the-loop invariant: AI-generated content must NEVER auto-publish
+    let draftPost;
+    try {
+      draftPost = await Post.create({
+        _id: postId,
+        title: postTitle,
+        slug: postSlug,
+        description,
+        content: initialHtml,
+        markdown: rawMarkdown,
+        text: cleanText,
+        readtime,
+        blocks,
+        contentVersion: "blocks-v1",
+        published: false,
+        del_flag: 0,
+        author: userId,
+        image: heroMeta.mediaObjectId || undefined,
+        ...(heroMeta.heroObj ? { hero: heroMeta.heroObj } : {}),
+        ...(seoMeta ? { seo: seoMeta } : {}),
+        ...(safeAiContext ? { aiContext: safeAiContext } : {}),
+        currentVersionId: initialVersion._id,
+        latestVersion: "1.0",
+        defaultLocale: targetLocale,
+        availableLocales: [targetLocale],
+      });
+
+      await PostTranslation.findOneAndUpdate(
+        { postId: draftPost._id, locale: targetLocale },
+        {
+          $set: {
+            postId: draftPost._id,
+            locale: targetLocale,
+            title: postTitle,
+            slug: postSlug,
+            description,
+            content: initialHtml,
+            markdown: rawMarkdown,
+            text: cleanText,
+            readtime,
+            blocks,
+            contentVersion: "blocks-v1",
+            ...(heroMeta.heroObj ? { hero: heroMeta.heroObj } : {}),
+            ...(seoMeta ? { seo: seoMeta } : {}),
+            ...(safeAiContext ? { aiContext: safeAiContext } : {}),
+            currentVersionId: initialVersion._id,
+            published: false,
+            publishedAt: null,
+          },
+        },
+        { upsert: true, new: true }
+      );
+    } catch (persistErr) {
+      await ArticleVersion.findByIdAndDelete(initialVersion._id).catch(() => {});
+      if (draftPost?._id) {
+        await Post.findByIdAndDelete(draftPost._id).catch(() => {});
+      }
+      throw persistErr;
+    }
 
     res.json({
       status: "success",
@@ -976,6 +1214,10 @@ class AIController extends Controller {
         blocks: draftPost.blocks,
         markdown: rawMarkdown,
         coverImage: resultContext.coverImage,
+        hero: draftPost.hero,
+        seo: draftPost.seo,
+        published: false,
+        locale: targetLocale,
         version: "1.0",
         versionId: initialVersion._id.toString(),
         state: "DONE",
@@ -1033,8 +1275,16 @@ class AIController extends Controller {
     const userId = req.userInfo?._id?.toString();
     const { id } = req.params;
 
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ error: "Invalid brand voice id" });
+    }
+
     const service = new BrandVoiceService();
     const deleted = await service.deleteProfile(userId, id);
+
+    if (!deleted) {
+      return res.status(404).json({ error: "Brand voice profile not found" });
+    }
 
     res.json({
       status: "success",
@@ -1047,18 +1297,35 @@ class AIController extends Controller {
    * Automatically searches MongoDB for related published posts and contextually inserts internal links.
    */
   processInternalLinks = asyncHandler(async (req, res) => {
-    const { blocks, currentPostId } = req.body;
+    const { blocks, currentPostId } = req.body || {};
 
-    if (!Array.isArray(blocks) || blocks.length === 0) {
-      return res.status(400).json({ error: "blocks array is required" });
+    const blocksErr = validateArrayBounds(blocks, "blocks", {
+      required: true,
+      min: 1,
+      max: AI_INPUT_LIMITS.MAX_ARRAY_ITEMS,
+    });
+    if (blocksErr) {
+      return res.status(400).json({ error: blocksErr });
+    }
+
+    if (currentPostId) {
+      const ownership = await verifyPostOwnership(currentPostId, req.userInfo?._id);
+      if (!ownership.ok) {
+        return res.status(ownership.status).json({ error: ownership.error });
+      }
     }
 
     const feature = aiFeatureRegistry.get("internal_links");
     const agent = new InternalLinkAgent();
-    const result = await agent.execute({
-      blocks,
-      currentPostId,
-    });
+    const result = await agent.execute(
+      {
+        blocks,
+        currentPostId,
+      },
+      {
+        userId: req.userInfo?._id?.toString(),
+      }
+    );
 
     res.json({
       status: "success",
@@ -1308,13 +1575,24 @@ class AIController extends Controller {
    * Generates 5-20 diverse, structured content ideas for a given topic & goal.
    */
   generateContentStudioIdeas = asyncHandler(async (req, res) => {
-    const { topic, contentGoal, numberOfIdeas, existingCategories } = req.body;
+    const { topic, contentGoal, numberOfIdeas, existingCategories } = req.body || {};
 
-    if (!topic || typeof topic !== "string" || !topic.trim()) {
-      return res.status(400).json({ error: "topic is required and must not be empty" });
+    const validationErr =
+      validateRequiredString(topic, "topic", AI_INPUT_LIMITS.SHORT_TEXT) ||
+      validateOptionalString(contentGoal, "contentGoal", 100) ||
+      validateArrayBounds(existingCategories, "existingCategories", { max: AI_INPUT_LIMITS.MAX_ARRAY_ITEMS });
+    if (validationErr) {
+      return res.status(400).json({ error: validationErr });
     }
 
-    const userId = req.userInfo?._id?.toString() || req.user?._id?.toString();
+    const parsedCount = numberOfIdeas !== undefined ? Number(numberOfIdeas) : 10;
+    if (!Number.isFinite(parsedCount) || parsedCount < 1 || parsedCount > AI_INPUT_LIMITS.MAX_IDEAS) {
+      return res.status(400).json({
+        error: `numberOfIdeas must be a number between 1 and ${AI_INPUT_LIMITS.MAX_IDEAS}`,
+      });
+    }
+
+    const userId = req.userInfo?._id?.toString();
     const targetLocale = (req.body.language || req.body.locale || req.headers["x-locale"] || "en").toLowerCase();
     const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
 
@@ -1323,11 +1601,15 @@ class AIController extends Controller {
         {
           topic: topic.trim(),
           contentGoal: contentGoal || "seo",
-          numberOfIdeas: Number(numberOfIdeas) || 10,
+          numberOfIdeas: Math.floor(parsedCount),
           existingCategories: Array.isArray(existingCategories) ? existingCategories : undefined,
           language: validatedLocale,
         },
-        { userId }
+        {
+          userId,
+          ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
+          ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
+        }
       );
 
       res.json({
@@ -1336,9 +1618,15 @@ class AIController extends Controller {
         intelligence: result.intelligence,
       });
     } catch (error) {
-      console.error("[AIController] generateContentStudioIdeas error:", error);
-      res.status(500).json({
-        error: error.message || "Failed to generate content ideas",
+      console.error(`[AIController] generateContentStudioIdeas error: ${formatSafeError(error)}`);
+      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
+        res.setHeader("Retry-After", String(error.retryAfterSeconds));
+      }
+      res.status(status).json({
+        ...(error?.code ? { code: error.code } : {}),
+        error: getSafeErrorMessage(error, "Failed to generate content ideas"),
+        ...(typeof error?.retryAfterSeconds === "number" ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
       });
     }
   });
@@ -1349,14 +1637,17 @@ class AIController extends Controller {
    * Inspects OpenIdear's existing content inventory and returns Content Intelligence.
    */
   getContentStudioIntelligence = asyncHandler(async (req, res) => {
-    const { topic } = req.body;
+    const { topic } = req.body || {};
 
-    if (!topic || typeof topic !== "string" || !topic.trim()) {
-      return res.status(400).json({ error: "topic is required and must not be empty" });
+    const topicErr = validateRequiredString(topic, "topic", AI_INPUT_LIMITS.SHORT_TEXT);
+    if (topicErr) {
+      return res.status(400).json({ error: topicErr });
     }
 
     try {
-      const inspection = await contentInventoryService.inspectInventory(topic.trim());
+      const inspection = await contentInventoryService.inspectInventory(topic.trim(), {
+        userId: req.userInfo?._id?.toString(),
+      });
 
       res.json({
         status: "success",
@@ -1367,9 +1658,9 @@ class AIController extends Controller {
         intelligence: inspection.intelligence,
       });
     } catch (error) {
-      console.error("[AIController] getContentStudioIntelligence error:", error);
+      console.error(`[AIController] getContentStudioIntelligence error: ${formatSafeError(error)}`);
       res.status(500).json({
-        error: error.message || "Failed to analyze content intelligence",
+        error: getSafeErrorMessage(error, "Failed to analyze content intelligence"),
       });
     }
   });
@@ -1380,13 +1671,21 @@ class AIController extends Controller {
    * Generates a structured Content Brief for a selected Content Idea.
    */
   generateContentStudioBrief = asyncHandler(async (req, res) => {
-    const { idea, existingCategories } = req.body;
+    const { idea, existingCategories } = req.body || {};
 
-    if (!idea || !idea.title) {
+    if (!idea || typeof idea !== "object" || Array.isArray(idea)) {
       return res.status(400).json({ error: "idea is required with at least a title" });
     }
+    const validationErr =
+      validateRequiredString(idea.title, "idea.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+      validateOptionalString(idea.angle, "idea.angle", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+      validateOptionalString(idea.description, "idea.description", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+      validateArrayBounds(existingCategories, "existingCategories", { max: AI_INPUT_LIMITS.MAX_ARRAY_ITEMS });
+    if (validationErr) {
+      return res.status(400).json({ error: validationErr });
+    }
 
-    const userId = req.userInfo?._id?.toString() || req.user?._id?.toString();
+    const userId = req.userInfo?._id?.toString();
     const targetLocale = (req.body.language || req.body.locale || req.headers["x-locale"] || "en").toLowerCase();
     const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
 
@@ -1397,7 +1696,11 @@ class AIController extends Controller {
           existingCategories: Array.isArray(existingCategories) ? existingCategories : undefined,
           language: validatedLocale,
         },
-        { userId }
+        {
+          userId,
+          ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
+          ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
+        }
       );
 
       res.json({
@@ -1405,9 +1708,15 @@ class AIController extends Controller {
         brief,
       });
     } catch (error) {
-      console.error("[AIController] generateContentStudioBrief error:", error);
-      res.status(500).json({
-        error: error.message || "Failed to generate content brief",
+      console.error(`[AIController] generateContentStudioBrief error: ${formatSafeError(error)}`);
+      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
+        res.setHeader("Retry-After", String(error.retryAfterSeconds));
+      }
+      res.status(status).json({
+        ...(error?.code ? { code: error.code } : {}),
+        error: getSafeErrorMessage(error, "Failed to generate content brief"),
+        ...(typeof error?.retryAfterSeconds === "number" ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
       });
     }
   });
@@ -1418,88 +1727,203 @@ class AIController extends Controller {
    * Generates a structured Content Outline from an idea and content brief.
    */
   generateContentStudioOutline = asyncHandler(async (req, res) => {
-    const { idea, contentBrief } = req.body;
+    const { idea, contentBrief } = req.body || {};
 
-    if (!idea || !idea.title) {
-      return res.status(400).json({ error: "idea is required with at least a title" });
-    }
-    if (!contentBrief || !contentBrief.targetAudience) {
-      return res.status(400).json({ error: "contentBrief is required with targetAudience" });
+    const ideaCheck = validateAndNormalizeContentIdea(idea);
+    if (!ideaCheck.ok) {
+      return res.status(400).json({ error: ideaCheck.error });
     }
 
-    const userId = req.userInfo?._id?.toString() || req.user?._id?.toString();
+    const briefCheck = validateAndNormalizeContentBrief(
+      contentBrief,
+      ideaCheck.idea.category
+    );
+    if (!briefCheck.ok) {
+      return res.status(400).json({ error: briefCheck.error });
+    }
+
+    const userId = req.userInfo?._id?.toString();
     const targetLocale = (req.body.language || req.body.locale || req.headers["x-locale"] || "en").toLowerCase();
     const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+    const abortController = new AbortController();
+    req.on("close", () => abortController.abort());
 
     try {
-      const outline = await outlineGeneratorService.generateOutline(
+      const execCtx = createExecutionContext({
+        verifiedUserId: userId,
+        locale: validatedLocale,
+        featureId: "content_studio_outline",
+        ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
+        ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
+        signal: abortController.signal,
+      });
+
+      const outlineResult = await outlineAgent.execute(
         {
-          idea,
-          contentBrief,
+          idea: ideaCheck.idea,
+          contentBrief: briefCheck.brief,
           language: validatedLocale,
         },
-        { userId }
+        execCtx
       );
 
       res.json({
         status: "success",
-        outline,
+        outline: outlineResult.data,
       });
     } catch (error) {
-      console.error("[AIController] generateContentStudioOutline error:", error);
-      res.status(500).json({
-        error: error.message || "Failed to generate content outline",
+      console.error(`[AIController] generateContentStudioOutline error: ${formatSafeError(error)}`);
+      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
+        res.setHeader("Retry-After", String(error.retryAfterSeconds));
+      }
+      res.status(status).json({
+        ...(error?.code ? { code: error.code } : {}),
+        error: getSafeErrorMessage(error, "Failed to generate content outline"),
+        ...(typeof error?.retryAfterSeconds === "number" ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+      });
+    }
+  });
+
+  /**
+   * GET /ai/v1/jobs/:jobId
+   * Returns a safe, redacted status view for an AIJob (owner or verified admin only).
+   * Never exposes internal checkpoint payloads, prompts, tokens, or secrets.
+   */
+  getWorkflowJobStatus = asyncHandler(async (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidObjectId(jobId)) {
+      return res.status(400).json({ error: "Invalid jobId format" });
+    }
+    const job = await AIJob.findById(jobId);
+    if (!job) {
+      return res.status(404).json({ error: "Workflow job not found" });
+    }
+    const verifiedUserId = req.userInfo._id.toString();
+    const isOwner = job.user && job.user.toString() === verifiedUserId;
+    if (!isOwner && !isAdminUser(req.userInfo)) {
+      return res.status(403).json({ error: "Access denied. You do not own this workflow job." });
+    }
+    return res.json({
+      status: "success",
+      job: toSafeJobStatusView(job),
+    });
+  });
+
+  /**
+   * POST /ai/v1/jobs/:jobId/resume
+   * Atomically claims an eligible workflow job for recovery (owner or verified admin only).
+   * Never trusts client-supplied userId in request body.
+   */
+  resumeWorkflowJob = asyncHandler(async (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidObjectId(jobId)) {
+      return res.status(400).json({ error: "Invalid jobId format" });
+    }
+    const verifiedUserId = req.userInfo._id.toString();
+    try {
+      const { job } = await workflowCheckpointService.resumeJob({
+        jobId,
+        actorUserId: verifiedUserId,
+        isAdmin: isAdminUser(req.userInfo),
+        workerId: `api_resume_${verifiedUserId.slice(-6)}`,
+      });
+      return res.json({
+        status: "success",
+        job: toSafeJobStatusView(job),
+      });
+    } catch (error) {
+      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      return res.status(status).json({
+        ...(error?.code ? { code: error.code } : {}),
+        error: getSafeErrorMessage(error, "Unable to resume workflow job"),
+      });
+    }
+  });
+
+  /**
+   * POST /ai/v1/jobs/:jobId/cancel
+   * Explicitly cancels a non-terminal workflow job (owner or verified admin only).
+   */
+  cancelWorkflowJob = asyncHandler(async (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidObjectId(jobId)) {
+      return res.status(400).json({ error: "Invalid jobId format" });
+    }
+    const job = await AIJob.findById(jobId);
+    if (!job) {
+      return res.status(404).json({ error: "Workflow job not found" });
+    }
+    const verifiedUserId = req.userInfo._id.toString();
+    const isOwner = job.user && job.user.toString() === verifiedUserId;
+    if (!isOwner && !isAdminUser(req.userInfo)) {
+      return res.status(403).json({ error: "Access denied. You do not own this workflow job." });
+    }
+    try {
+      const cancelled = await workflowCheckpointService.cancelJob(jobId, "Cancelled by user");
+      return res.json({
+        status: "success",
+        job: toSafeJobStatusView(cancelled),
+      });
+    } catch (error) {
+      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      return res.status(status).json({
+        ...(error?.code ? { code: error.code } : {}),
+        error: getSafeErrorMessage(error, "Unable to cancel workflow job"),
       });
     }
   });
 
   initController = () => {
+    this._router.get( `${this._rootPath}/jobs/:jobId`,          AuthMiddleware, this.getWorkflowJobStatus);
+    this._router.post(`${this._rootPath}/jobs/:jobId/resume`,   AuthMiddleware, aiTextLimiter, this.resumeWorkflowJob);
+    this._router.post(`${this._rootPath}/jobs/:jobId/cancel`,   AuthMiddleware, this.cancelWorkflowJob);
     this._router.get( `${this._rootPath}/features`,           AuthMiddleware, this.getFeatures);
     this._router.get( `${this._rootPath}/features/:id`,       AuthMiddleware, this.getFeatureById);
-    this._router.post(`${this._rootPath}/planner`,            AuthMiddleware, this.planArticle);
-    this._router.post(`${this._rootPath}/writer`,             AuthMiddleware, this.writeArticle);
-    this._router.post(`${this._rootPath}/writer/stream`,      AuthMiddleware, this.streamArticle);
-    this._router.post(`${this._rootPath}/translate`,          AuthMiddleware, this.translateArticle);
+    this._router.post(`${this._rootPath}/planner`,            AuthMiddleware, aiTextLimiter, this.planArticle);
+    this._router.post(`${this._rootPath}/writer`,             AuthMiddleware, aiTextLimiter, this.writeArticle);
+    this._router.post(`${this._rootPath}/writer/stream`,      AuthMiddleware, aiTextLimiter, this.streamArticle);
+    this._router.post(`${this._rootPath}/translate`,          AuthMiddleware, aiTextLimiter, this.translateArticle);
     this._router.post(`${this._rootPath}/structure`,          AuthMiddleware, this.structureArticle);
-    this._router.post(`${this._rootPath}/enhance`,            AuthMiddleware, this.enhanceContent);
-    this._router.post(`${this._rootPath}/enhance-images`,     AuthMiddleware, this.enhanceImages);
-    this._router.post(`${this._rootPath}/publisher/generate`, AuthMiddleware, this.publisherGenerate);
-    this._router.post(`${this._rootPath}/publisher`,          AuthMiddleware, this.publishMultiAgent);
-    this._router.post(`${this._rootPath}/publisher/cover-image`, AuthMiddleware, this.regeneratePublisherCoverImage);
-    this._router.post(`${this._rootPath}/publisher/one-click`,   AuthMiddleware, this.oneClickPublish);
-    this._router.post(`${this._rootPath}/internal-link`,        AuthMiddleware, this.processInternalLinks);
+    this._router.post(`${this._rootPath}/enhance`,            AuthMiddleware, aiTextLimiter, this.enhanceContent);
+    this._router.post(`${this._rootPath}/enhance-images`,     AuthMiddleware, aiTextLimiter, this.enhanceImages);
+    this._router.post(`${this._rootPath}/publisher/generate`, AuthMiddleware, aiTextLimiter, this.publisherGenerate);
+    this._router.post(`${this._rootPath}/publisher`,          AuthMiddleware, aiTextLimiter, this.publishMultiAgent);
+    this._router.post(`${this._rootPath}/publisher/cover-image`, AuthMiddleware, aiImageGenLimiter, this.regeneratePublisherCoverImage);
+    this._router.post(`${this._rootPath}/publisher/one-click`,   AuthMiddleware, aiTextLimiter, this.oneClickPublish);
+    this._router.post(`${this._rootPath}/internal-link`,        AuthMiddleware, aiTextLimiter, this.processInternalLinks);
     this._router.get( `${this._rootPath}/brand-voice`,          AuthMiddleware, this.getBrandVoices);
     this._router.post(`${this._rootPath}/brand-voice`,         AuthMiddleware, this.createBrandVoice);
     this._router.delete(`${this._rootPath}/brand-voice/:id`,   AuthMiddleware, this.deleteBrandVoice);
     this._router.get( `${this._rootPath}/image/providers`,    AuthMiddleware, this.getImageProviders);
-    this._router.post(`${this._rootPath}/image/generate`,     AuthMiddleware, this.generateImage);
-    this._router.post(`${this._rootPath}/images/generate`,    AuthMiddleware, this.generateTechnicalIllustration);
-    this._router.post(`/ai/images/generate`,                  AuthMiddleware, this.generateTechnicalIllustration);
-    this._router.post(`${this._rootPath}/image/edit`,         AuthMiddleware, this.editImage);
+    this._router.post(`${this._rootPath}/image/generate`,     AuthMiddleware, aiImageGenLimiter, this.generateImage);
+    this._router.post(`${this._rootPath}/images/generate`,    AuthMiddleware, aiImageGenLimiter, this.generateTechnicalIllustration);
+    this._router.post(`/ai/images/generate`,                  AuthMiddleware, aiImageGenLimiter, this.generateTechnicalIllustration);
+    this._router.post(`${this._rootPath}/image/edit`,         AuthMiddleware, aiImageGenLimiter, this.editImage);
     this._router.post(`${this._rootPath}/images/search`,      AuthMiddleware, mediaSearchLimiter, this.searchImages);
     this._router.post(`/ai/images/search`,                    AuthMiddleware, mediaSearchLimiter, this.searchImages);
     this._router.post(`${this._rootPath}/images/batch-search`, AuthMiddleware, mediaSearchLimiter, this.batchSearchImages);
     this._router.post(`/ai/images/batch-search`,               AuthMiddleware, mediaSearchLimiter, this.batchSearchImages);
     this._router.post(`${this._rootPath}/images/import`,      AuthMiddleware, this.importStockImage);
     this._router.post(`/ai/images/import`,                    AuthMiddleware, this.importStockImage);
-    this._router.post(`${this._rootPath}/diagram/generate`,   AuthMiddleware, this.generateDiagram);
-    this._router.get( `${this._rootPath}/telemetry`,          AuthMiddleware, this.getTelemetry);
+    this._router.post(`${this._rootPath}/diagram/generate`,   AuthMiddleware, aiTextLimiter, this.generateDiagram);
+    this._router.get( `${this._rootPath}/telemetry`,          AdminMiddleware, this.getTelemetry);
 
-    // AI Content Studio
-    this._router.post(`${this._rootPath}/content-studio/ideas`, OptionalAuthMiddleware, this.generateContentStudioIdeas);
-    this._router.post(`/api/ai/content-studio/ideas`,          OptionalAuthMiddleware, this.generateContentStudioIdeas);
-    this._router.post(`${this._rootPath}/content-studio/brief`, OptionalAuthMiddleware, this.generateContentStudioBrief);
-    this._router.post(`/api/ai/content-studio/brief`,          OptionalAuthMiddleware, this.generateContentStudioBrief);
-    this._router.post(`${this._rootPath}/content-studio/outline`, OptionalAuthMiddleware, this.generateContentStudioOutline);
-    this._router.post(`/api/ai/content-studio/outline`,          OptionalAuthMiddleware, this.generateContentStudioOutline);
-    this._router.post(`${this._rootPath}/content-studio/intelligence`, OptionalAuthMiddleware, this.getContentStudioIntelligence);
-    this._router.post(`/api/ai/content-studio/intelligence`,          OptionalAuthMiddleware, this.getContentStudioIntelligence);
+    // AI Content Studio (shared ai_content_studio workload bucket across all aliases)
+    this._router.post(`${this._rootPath}/content-studio/ideas`, AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioIdeas);
+    this._router.post(`/api/ai/content-studio/ideas`,          AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioIdeas);
+    this._router.post(`${this._rootPath}/content-studio/brief`, AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioBrief);
+    this._router.post(`/api/ai/content-studio/brief`,          AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioBrief);
+    this._router.post(`${this._rootPath}/content-studio/outline`, AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioOutline);
+    this._router.post(`/api/ai/content-studio/outline`,          AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioOutline);
+    this._router.post(`${this._rootPath}/content-studio/intelligence`, AuthMiddleware, aiContentStudioLimiter, this.getContentStudioIntelligence);
+    this._router.post(`/api/ai/content-studio/intelligence`,          AuthMiddleware, aiContentStudioLimiter, this.getContentStudioIntelligence);
 
     // Sprint 3: Visual Intelligence, Decision Engine & Batch Pipeline
     this._router.post(`${this._rootPath}/visuals/classify`,       AuthMiddleware, this.classifyVisuals);
     this._router.post(`/ai/visuals/classify`,                     AuthMiddleware, this.classifyVisuals);
-    this._router.post(`${this._rootPath}/visuals/batch-generate`, AuthMiddleware, this.batchGenerateVisuals);
-    this._router.post(`/ai/visuals/batch-generate`,               AuthMiddleware, this.batchGenerateVisuals);
+    this._router.post(`${this._rootPath}/visuals/batch-generate`, AuthMiddleware, aiImageGenLimiter, this.batchGenerateVisuals);
+    this._router.post(`/ai/visuals/batch-generate`,               AuthMiddleware, aiImageGenLimiter, this.batchGenerateVisuals);
     this._router.post(`${this._rootPath}/visuals/analytics`,      AuthMiddleware, this.recordVisualAnalytics);
     this._router.post(`/ai/visuals/analytics`,                    AuthMiddleware, this.recordVisualAnalytics);
     this._router.get( `${this._rootPath}/visuals/analytics/stats`, AuthMiddleware, this.getVisualAnalyticsStats);
@@ -1560,6 +1984,7 @@ class AIController extends Controller {
         userId,
         suggestionId: suggestionId ? String(suggestionId).trim() : undefined,
         force: Boolean(force),
+        skipServiceRateLimit: true,
       });
 
       res.json({
@@ -1580,9 +2005,13 @@ class AIController extends Controller {
    * Analyzes section heading/content or full markdown article and returns visual recommendations.
    */
   classifyVisuals = asyncHandler(async (req, res) => {
-    const { heading, content, markdown, level } = req.body;
+    const { heading, content, markdown, level } = req.body || {};
 
-    if (markdown && typeof markdown === "string") {
+    if (markdown !== undefined && markdown !== null && markdown !== "") {
+      const markdownErr = validateRequiredString(markdown, "markdown", AI_INPUT_LIMITS.DOCUMENT_TEXT);
+      if (markdownErr) {
+        return res.status(400).json({ error: markdownErr });
+      }
       const sections = visualClassifierService.analyzeArticle(markdown);
       return res.json({
         status: "success",
@@ -1591,8 +2020,11 @@ class AIController extends Controller {
       });
     }
 
-    if (!heading || !String(heading).trim()) {
-      return res.status(400).json({ error: "heading or markdown is required" });
+    const sectionErr =
+      validateRequiredString(heading, "heading", AI_INPUT_LIMITS.SHORT_TEXT) ||
+      validateOptionalString(content, "content", AI_INPUT_LIMITS.LONG_TEXT);
+    if (sectionErr) {
+      return res.status(400).json({ error: sectionErr });
     }
 
     const recommendation = visualClassifierService.classifySection(
@@ -1613,13 +2045,20 @@ class AIController extends Controller {
    * Executes batch visual pipeline: skips completed, generates/searches remaining, inserts automatically.
    */
   batchGenerateVisuals = asyncHandler(async (req, res) => {
-    const { markdown, preferredStyle, postId } = req.body;
+    const { markdown, preferredStyle, postId } = req.body || {};
 
-    if (!markdown || !String(markdown).trim()) {
-      return res.status(400).json({ error: "markdown is required" });
+    const markdownErr = validateRequiredString(markdown, "markdown", AI_INPUT_LIMITS.DOCUMENT_TEXT);
+    if (markdownErr) {
+      return res.status(400).json({ error: markdownErr });
     }
 
-    const userId = req.userInfo?._id || req.user?._id;
+    const userId = req.userInfo?._id;
+    if (postId) {
+      const ownership = await verifyPostOwnership(postId, userId);
+      if (!ownership.ok) {
+        return res.status(ownership.status).json({ error: ownership.error });
+      }
+    }
 
     const result = await batchVisualService.executeBatchPipeline({
       markdown: String(markdown),
@@ -1650,13 +2089,23 @@ class AIController extends Controller {
       confidence,
       metadata,
       postId,
-    } = req.body;
+    } = req.body || {};
 
-    if (!actionTaken) {
-      return res.status(400).json({ error: "actionTaken is required" });
+    const analyticsErr =
+      validateRequiredString(actionTaken, "actionTaken", 100) ||
+      validateOptionalString(heading, "heading", AI_INPUT_LIMITS.SHORT_TEXT) ||
+      validateOptionalString(prompt, "prompt", AI_INPUT_LIMITS.MEDIUM_TEXT);
+    if (analyticsErr) {
+      return res.status(400).json({ error: analyticsErr });
     }
 
-    const userId = req.userInfo?._id || req.user?._id;
+    const userId = req.userInfo?._id;
+    if (postId) {
+      const ownership = await verifyPostOwnership(postId, userId);
+      if (!ownership.ok) {
+        return res.status(ownership.status).json({ error: ownership.error });
+      }
+    }
 
     try {
       const record = await visualAnalyticsService.recordEvent({
@@ -1680,7 +2129,7 @@ class AIController extends Controller {
     } catch (err) {
       return res.status(400).json({
         status: "error",
-        error: err.message,
+        error: getSafeErrorMessage(err, "Failed to record visual analytics"),
       });
     }
   });

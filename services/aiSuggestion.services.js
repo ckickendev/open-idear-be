@@ -1,6 +1,7 @@
 const { Service } = require("../core");
 const { MediaAsset } = require("../models");
 const { providerRegistry } = require("../ai/provider");
+const { executeProviderWithPolicy } = require("../ai/execution/retryPolicy");
 const { promptRegistry } = require("../ai/prompt");
 
 class AISuggestionService extends Service {
@@ -28,11 +29,28 @@ class AISuggestionService extends Service {
       },
     ];
 
-    const result = await provider.generateJSON(messages, {
-      model: "fast", // fast execution since we want a quick response
-      temperature: promptDef.metadata?.temperature ?? 0.2,
-      maxOutputTokens: promptDef.metadata?.maxTokens ?? 300,
-    });
+    const result = await executeProviderWithPolicy(
+      ({ signal }) =>
+        provider.generateJSON(messages, {
+          model: "fast", // fast execution since we want a quick response
+          temperature: promptDef.metadata?.temperature ?? 0.2,
+          maxOutputTokens: promptDef.metadata?.maxTokens ?? 300,
+          signal,
+        }),
+      {
+        maxAttempts: 2,
+        attemptTimeoutMs: 30000,
+        maxTotalDurationMs: 45000,
+        userId: userId ? String(userId) : undefined,
+        workload: "ai_text",
+        metadata: {
+          featureId: "media.suggest_images",
+          provider: provider.id,
+          model: "fast",
+          operation: "AISuggestionService.suggestImages",
+        },
+      }
+    );
 
     if (!result || !result.data) {
       throw new Error("Failed to extract keywords from content.");

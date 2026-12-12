@@ -8,8 +8,15 @@
 //  - Executes via aiExecutionFacade with prompt templates and zod validation.
 // =============================================================================
 
-import { aiExecutionFacade } from "../execution";
+import {
+  aiExecutionFacade,
+  classifyAIError,
+  ConcurrencyLimitError,
+  executeProviderWithPolicy,
+} from "../execution";
 import { providerRegistry } from "../provider";
+import { promptRegistry, PromptBuilder } from "../prompt";
+import { BrandVoiceService, type BrandVoiceProfile } from "../brand-voice";
 import {
   CONTENT_STUDIO_BRIEF_PROMPT_NAME,
   CONTENT_STUDIO_BRIEF_PROMPT_ACTIVE_VERSION,
@@ -24,9 +31,32 @@ export class BriefGeneratorService {
   /**
    * Generates a structured editorial brief from a selected content idea.
    */
+  private isNonFallbackError(err: unknown): boolean {
+    if (!err) return false;
+    if (err instanceof ConcurrencyLimitError || (err as any)?.code === "CONCURRENCY_LIMIT_EXCEEDED") {
+      return true;
+    }
+    const status = (err as any)?.status;
+    if (status === 400 || status === 403 || status === 404) {
+      return true;
+    }
+    const classified = classifyAIError(err);
+    return (
+      classified.category === "quota_exceeded" ||
+      classified.category === "auth_error" ||
+      classified.category === "invalid_request" ||
+      classified.category === "cancelled"
+    );
+  }
+
   async generate(
     input: GenerateBriefInput,
-    options: { userId?: string } = {}
+    options: {
+      userId?: string;
+      signal?: AbortSignal;
+      brandVoice?: Partial<BrandVoiceProfile>;
+      brandVoiceId?: string;
+    } = {}
   ): Promise<ContentBrief> {
     const validated = GenerateBriefInputSchema.parse(input);
     const { idea, existingCategories, language = "en" } = validated;
@@ -36,59 +66,61 @@ export class BriefGeneratorService {
         ? existingCategories.join(", ")
         : "None provided";
 
-    const langLabel = language === "vi" ? "Vietnamese (Tiếng Việt)" : "English";
-    const systemPrompt = `You are an expert editorial planner for OpenIdear. Generate a structured Content Brief for the idea provided.
-CRITICAL LANGUAGE REQUIREMENT:
-All generated content brief fields (targetAudience, objective) MUST be written in ${langLabel}.
-Do NOT mix languages.
-Return ONLY valid JSON matching:
-{
-  "targetAudience": ["string", "string"],
-  "tone": "Practical" | "Professional" | "Beginner-friendly" | "Technical" | "Conversational" | "Data-driven" | "Opinionated" | "Educational",
-  "length": "Short — 1,000–1,500 words" | "Medium — 1,500–2,500 words" | "Long — 2,500–3,500 words" | "Deep Dive — 3,500–5,000 words",
-  "category": "string",
-  "objective": "Explain" | "Educate" | "Compare" | "Help users make a purchase decision" | "Solve a technical problem" | "Build topical authority" | "Generate SEO traffic"
-}`;
-
-    const userPrompt = `Title: ${idea.title}
-Target Language: ${langLabel} (ALL output MUST be strictly in ${langLabel})
-Hook: ${idea.hook}
-Content Type: ${idea.contentType}
-Category: ${idea.category}
-Target Audience Hint: ${idea.targetAudience}
-Difficulty: ${idea.difficulty}
-Search Intent: ${idea.searchIntent}
-Keywords: ${(idea.keywords || []).join(", ")}
-Available System Categories: ${categoriesHint}`;
+    const promptInput = {
+      title: idea.title,
+      hook: idea.hook || idea.title,
+      contentType: idea.contentType || "guide",
+      category: idea.category || "General",
+      targetAudience: idea.targetAudience || "General readers",
+      difficulty: idea.difficulty || "intermediate",
+      searchIntent: idea.searchIntent || "informational",
+      keywords: (idea.keywords && idea.keywords.length > 0 ? idea.keywords.join(", ") : idea.title),
+      existingCategories: categoriesHint,
+    };
 
     try {
       const facadeResult = await aiExecutionFacade.execute<ContentBrief>({
         scope: "content_studio",
         featureId: "content_studio_brief",
-        userId: options.userId,
+        promptName: CONTENT_STUDIO_BRIEF_PROMPT_NAME,
+        promptVersion: CONTENT_STUDIO_BRIEF_PROMPT_ACTIVE_VERSION,
+        input: promptInput,
+        context: { language },
+        ...(options.userId ? { userId: options.userId } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.brandVoice !== undefined ? { brandVoice: options.brandVoice } : {}),
+        ...(options.brandVoiceId !== undefined ? { brandVoiceId: options.brandVoiceId } : {}),
         responseFormat: "json",
         defaultModel: "fast",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
       });
 
       if (facadeResult.data && facadeResult.data.targetAudience) {
         return facadeResult.data;
       }
+      if (facadeResult.error && this.isNonFallbackError(facadeResult.error)) {
+        throw facadeResult.error;
+      }
     } catch (err: any) {
+      if (this.isNonFallbackError(err)) {
+        throw err;
+      }
       console.warn(
-        `[BriefGeneratorService] Facade execution failed (${err.message}), falling back to direct provider call:`
+        `[BriefGeneratorService] Facade execution failed (${err.message}), falling back to governed provider call.`
       );
     }
 
-    return this.fallbackDirectGeneration(idea, categoriesHint);
+    return this.fallbackDirectGeneration(promptInput, language, options);
   }
 
   private async fallbackDirectGeneration(
-    idea: any,
-    categoriesHint: string
+    promptInput: Record<string, string>,
+    language: string,
+    options: {
+      userId?: string;
+      signal?: AbortSignal;
+      brandVoice?: Partial<BrandVoiceProfile>;
+      brandVoiceId?: string;
+    } = {}
   ): Promise<ContentBrief> {
     let provider;
     try {
@@ -97,34 +129,73 @@ Available System Categories: ${categoriesHint}`;
       throw new Error("No AI provider registered in providerRegistry");
     }
 
-    const systemPrompt = `You are an expert editorial planner for OpenIdear. Generate a structured Content Brief for the idea provided.
-Return ONLY valid JSON matching:
-{
-  "targetAudience": ["string", "string"],
-  "tone": "Practical" | "Professional" | "Beginner-friendly" | "Technical" | "Conversational" | "Data-driven" | "Opinionated" | "Educational",
-  "length": "Short — 1,000–1,500 words" | "Medium — 1,500–2,500 words" | "Long — 2,500–3,500 words" | "Deep Dive — 3,500–5,000 words",
-  "category": "string",
-  "objective": "Explain" | "Educate" | "Compare" | "Help users make a purchase decision" | "Solve a technical problem" | "Build topical authority" | "Generate SEO traffic"
-}`;
+    const explicitBV = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: options.userId,
+      brandVoice: options.brandVoice,
+      brandVoiceId: options.brandVoiceId,
+    });
+    const bvInstructions = explicitBV
+      ? BrandVoiceService.formatPromptInstructions(explicitBV)
+      : "";
 
-    const userPrompt = `Title: ${idea.title}
-Hook: ${idea.hook}
-Content Type: ${idea.contentType}
-Category: ${idea.category}
-Target Audience Hint: ${idea.targetAudience}
-Difficulty: ${idea.difficulty}
-Search Intent: ${idea.searchIntent}
-Keywords: ${(idea.keywords || []).join(", ")}
-Available System Categories: ${categoriesHint}`;
-
-    const response = await provider.generateJSON<ContentBrief>(
-      [
+    let messages: Array<{ role: "system" | "user"; content: string }>;
+    try {
+      const promptDef = await promptRegistry.get(
+        CONTENT_STUDIO_BRIEF_PROMPT_NAME,
+        CONTENT_STUDIO_BRIEF_PROMPT_ACTIVE_VERSION
+      );
+      const vars = promptRegistry.validateVariables(promptDef, promptInput);
+      const builder = new PromptBuilder()
+        .role(promptDef.system || "")
+        .context(`Target Language: ${language}`)
+        .userInput(promptDef.user);
+      if (bvInstructions) {
+        builder.constraint(bvInstructions);
+      }
+      const built = builder.build(vars, { strict: true });
+      messages = [
+        { role: "system", content: built.system },
+        { role: "user", content: built.user },
+      ];
+    } catch {
+      const systemPrompt = [
+        `You are an expert editorial planner for OpenIdear. Generate a structured Content Brief in JSON ({ targetAudience, tone, length, category, objective }).`,
+        bvInstructions,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      messages = [
         { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
+        {
+          role: "user",
+          content: `Title: ${promptInput.title}\nHook: ${promptInput.hook}\nCategory: ${promptInput.category}\nKeywords: ${promptInput.keywords}\nAvailable System Categories: ${promptInput.existingCategories}`,
+        },
+      ];
+    }
+
+    const response = await executeProviderWithPolicy(
+      ({ signal }) =>
+        provider.generateJSON<ContentBrief>(
+          messages,
+          {
+            temperature: 0.3,
+            maxOutputTokens: 1500,
+            signal,
+          }
+        ),
       {
-        temperature: 0.3,
-        maxOutputTokens: 1500,
+        maxAttempts: 2,
+        attemptTimeoutMs: 30_000,
+        maxTotalDurationMs: 45_000,
+        userId: options.userId,
+        workload: "ai_text",
+        signal: options.signal,
+        metadata: {
+          featureId: "content_studio_brief",
+          provider: provider.id,
+          model: "fast",
+          operation: "brief_fallback",
+        },
       }
     );
 

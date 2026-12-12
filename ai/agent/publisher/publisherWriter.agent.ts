@@ -1,4 +1,16 @@
-import { BaseAgent } from "../base.agent";
+// =============================================================================
+//  PUBLISHER WRITER AGENT — COMPATIBILITY ADAPTER (Sprint 3 WP5.1B)
+//  ai/agent/publisher/publisherWriter.agent.ts
+//
+//  @deprecated Thin compatibility adapter for PublisherOrchestrator.
+//  Delegates article generation to the single canonical `WriterAgent` instead of
+//  running a duplicate independent `publisher-writer` LLM call, preserving the
+//  `PublisherWriterOutput` contract (`blocks`, `wordCount`, `rawMarkdown`,
+//  `contentVersion: "blocks-v1"`).
+//  Retirement target: WP5.1C (when PublisherOrchestrator is consolidated).
+// =============================================================================
+
+import { WriterAgent } from "../writer.agent";
 import type { PublisherPlan } from "./publisherPlanner.schema";
 import { ContentStructureService, type ArticleBlock } from "../../content/contentStructure.service";
 import type { AgentOptions, AgentResult } from "../types";
@@ -15,33 +27,49 @@ export interface PublisherWriterOutput {
   readonly contentVersion: "blocks-v1";
 }
 
-export class PublisherWriterAgent extends BaseAgent<PublisherWriterInput, any> {
-  readonly name = "PublisherWriterAgent";
-  protected readonly defaultModel = "quality";
-  protected readonly promptName = "publisher-writer";
-  protected readonly responseFormat = "text";
+/**
+ * @deprecated Thin compatibility adapter delegating to canonical `WriterAgent`.
+ * Retained for `PublisherOrchestrator` until WP5.1C.
+ */
+export class PublisherWriterAgent {
+  public readonly name = "PublisherWriterAgent";
+  private readonly canonicalWriter: WriterAgent;
 
-  override async execute(
+  constructor(canonicalWriter?: WriterAgent) {
+    this.canonicalWriter = canonicalWriter ?? new WriterAgent();
+  }
+
+  public async execute(
     input: PublisherWriterInput,
     options: AgentOptions = {}
   ): Promise<AgentResult<PublisherWriterOutput>> {
-    // 1. Call model execution façade (returns raw markdown text)
-    const result = await super.execute(
+    const result = await this.canonicalWriter.execute(
       {
-        plan: JSON.stringify(input.plan, null, 2),
+        plan: {
+          title: input.plan.title,
+          difficulty: input.plan.difficulty || "intermediate",
+          estimatedReadingTime: input.plan.estimatedReadingTime || 5,
+          keywords: input.plan.keywords || [],
+          outline: (input.plan.outline || []).map((item) => ({
+            title: item.title,
+            description: item.description,
+            level: item.level,
+          })),
+        },
         additionalInstructions: input.additionalInstructions || "",
+        includeBlocks: true,
       },
       options
     );
 
-    const rawMarkdown: string = typeof result.data === "string" ? result.data : (result.data?.markdown || "");
-    
-    // 2. Convert markdown into blocks-v1 JSON structure
-    const structured = ContentStructureService.buildArticleStructure({ markdown: rawMarkdown });
-    const wordCount = rawMarkdown.split(/\s+/).filter(Boolean).length;
+    const rawMarkdown = result.data.markdown || "";
+    const blocks: ArticleBlock[] =
+      result.data.blocks ??
+      (ContentStructureService.buildArticleStructure({ markdown: rawMarkdown }).blocks as ArticleBlock[]);
+    const wordCount = result.data.wordCount || rawMarkdown.split(/\s+/).filter(Boolean).length;
 
     const output: PublisherWriterOutput = {
-      blocks: structured.blocks,
+      blocks,
       wordCount,
       rawMarkdown,
       contentVersion: "blocks-v1",
@@ -53,11 +81,9 @@ export class PublisherWriterAgent extends BaseAgent<PublisherWriterInput, any> {
       ...(result.tokenUsage !== undefined && { tokenUsage: result.tokenUsage }),
       executionTimeMs: result.executionTimeMs,
       estimatedCost: result.estimatedCost,
+      ...(result.promptName !== undefined && { promptName: result.promptName }),
+      ...(result.promptVersion !== undefined && { promptVersion: result.promptVersion }),
+      ...(result.requestId !== undefined && { requestId: result.requestId }),
     };
-  }
-
-  protected override async validate(markdown: any): Promise<boolean> {
-    const text = typeof markdown === "string" ? markdown : (markdown?.markdown || "");
-    return text.trim().length > 100;
   }
 }

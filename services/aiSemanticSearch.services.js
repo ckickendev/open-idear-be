@@ -4,6 +4,7 @@ const { Service } = require("../core");
 const { MediaAsset } = require("../models");
 const { externalMediaService } = require("../external-media");
 const { providerRegistry } = require("../ai/provider");
+const { executeProviderWithPolicy } = require("../ai/execution/retryPolicy");
 
 class AISemanticSearchService extends Service {
   /**
@@ -18,7 +19,9 @@ class AISemanticSearchService extends Service {
     const trimmedQuery = query.trim();
 
     // 1. Run AI Query Expansion using default registry model (Gemini)
-    const expandedKeywords = await this.expandQuery(trimmedQuery);
+    const expandedKeywords = await this.expandQuery(trimmedQuery, {
+      userId: userId ? String(userId) : undefined,
+    });
     console.log(`[AISemanticSearch] Expanded keywords for "${trimmedQuery}":`, expandedKeywords);
 
     // 2. Fetch local and external results in parallel
@@ -146,7 +149,7 @@ class AISemanticSearchService extends Service {
   /**
    * Uses Gemini to expand the search query into a list of related semantic terms
    */
-  async expandQuery(query) {
+  async expandQuery(query, options = {}) {
     try {
       const provider = providerRegistry.getDefault();
       
@@ -159,11 +162,27 @@ Rules:
 
 Input Query: "${query}"`;
 
-      const response = await provider.generate([
-        { role: "user", content: prompt }
-      ], {
-        temperature: 0.1,
-      });
+      const response = await executeProviderWithPolicy(
+        ({ signal }) =>
+          provider.generate([{ role: "user", content: prompt }], {
+            temperature: 0.1,
+            signal,
+          }),
+        {
+          maxAttempts: 2,
+          attemptTimeoutMs: 20000,
+          maxTotalDurationMs: 30000,
+          userId: options.userId ? String(options.userId) : undefined,
+          workload: "ai_text",
+          signal: options.signal,
+          metadata: {
+            featureId: "media.semantic_search",
+            provider: provider.id,
+            model: "default",
+            operation: "AISemanticSearchService.expandQuery",
+          },
+        }
+      );
 
       const cleanedText = response.text.replace(/```json/g, "").replace(/```/g, "").trim();
       const parsed = JSON.parse(cleanedText);
@@ -171,6 +190,9 @@ Input Query: "${query}"`;
         return parsed.map(term => term.trim().toLowerCase());
       }
     } catch (err) {
+      if (err?.code === "CONCURRENCY_LIMIT_EXCEEDED" || err?.name === "ConcurrencyLimitError") {
+        throw err;
+      }
       console.warn("[AISemanticSearch] Failed to expand query with AI, falling back to basic tokenization:", err.message);
     }
 

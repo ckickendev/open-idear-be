@@ -1,9 +1,23 @@
 const express = require("express");
 const { Controller } = require("../core");
 const { postService, userService } = require("../services");
-const { AuthMiddleware, LoginMiddleware, AdminMiddleware } = require("../middlewares/auth.middleware");
+const { AuthMiddleware, LoginMiddleware, AdminMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
+
+function hasPostOwnershipOrAdmin(post, userInfo) {
+    const userId = userInfo?._id ? userInfo._id.toString() : "";
+    if (!userId) return { authenticated: false, authorized: false };
+    const authorId = post?.author?._id
+        ? post.author._id.toString()
+        : post?.author
+            ? post.author.toString()
+            : "";
+    const isOwner = Boolean(authorId && authorId === userId);
+    const isAdmin = isAdminUser(userInfo);
+    return { authenticated: true, authorized: isOwner || isAdmin };
+}
 const asyncHandler = require("../utils/asyncHandler");
 const categoryServices = require("../services/category.services");
+const { serializePublicPost } = require("../utils/articleContract");
 
 const extractLocale = (req) => {
     const raw = req?.query?.locale || req?.headers?.["x-locale"] || req?.cookies?.["NEXT_LOCALE"] || req?.body?.locale || (req?.headers?.["accept-language"]?.toLowerCase().startsWith("vi") ? "vi" : null);
@@ -20,6 +34,12 @@ class PostController extends Controller {
     }
 
     getAll = asyncHandler(async (req, res) => {
+        if (!isAdminUser(req.userInfo)) {
+            return res.status(403).json({
+                success: false,
+                message: "Forbidden: Admin access required",
+            });
+        }
         const { status, page = 1, limit = 20 } = req.query;
         const posts = await postService.getAll(status, parseInt(page), parseInt(limit));
         res.status(200).json({ posts });
@@ -27,17 +47,17 @@ class PostController extends Controller {
 
     getPostToEdit = asyncHandler(async (req, res) => {
         const { postId, locale: queryLocale } = req.query;
-        const { _id } = req.userInfo;
+        if (!req.userInfo?._id) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
         const locale = ["en", "vi"].includes(queryLocale) ? queryLocale : null;
 
         const post = await postService.getPostToEdit(postId, locale);
 
         if (!post) return res.status(404).json({ message: "Post not found" });
 
-        const authorId = post.author?._id ? post.author._id.toString() : (post.author ? post.author.toString() : "");
-        const userId = _id ? _id.toString() : "";
-
-        if (authorId && userId && authorId !== userId && req.userInfo.role !== 1) {
+        const access = hasPostOwnershipOrAdmin(post, req.userInfo);
+        if (!access.authorized) {
             return res.status(403).json({ message: "You are not the author of this post" });
         }
 
@@ -48,10 +68,10 @@ class PostController extends Controller {
         const { id } = req.params;
         const locale = extractLocale(req);
 
-        const post = await postService.getPostById(id, locale);
+        const post = await postService.getPublicPostById(id, locale);
 
         if (!post) return res.status(404).json({ message: "Post not found" });
-        res.status(200).json({ post });
+        res.status(200).json({ post: serializePublicPost(post) });
     });
 
     getPostBySlug = asyncHandler(async (req, res) => {
@@ -61,7 +81,7 @@ class PostController extends Controller {
         const post = await postService.getPostBySlug(slug, locale);
 
         if (!post) return res.status(404).json({ message: "Post not found" });
-        res.status(200).json({ post });
+        res.status(200).json({ post: serializePublicPost(post) });
     });
 
     getHotTopics = asyncHandler(async (req, res) => {
@@ -112,24 +132,43 @@ class PostController extends Controller {
     });
 
     getPostByAuthor = asyncHandler(async (req, res) => {
-        const _id = req.query.profileId || req.userInfo._id;
+        const authUserId = req.userInfo?._id ? req.userInfo._id.toString() : "";
+        if (!authUserId) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
+        const requestedProfileId = req.query?.profileId ? String(req.query.profileId).trim() : "";
+        if (requestedProfileId && requestedProfileId !== authUserId && !isAdminUser(req.userInfo)) {
+            return res.status(403).json({
+                message: "Forbidden: You are not authorized to access another author's drafts",
+            });
+        }
+        const targetUserId = requestedProfileId || authUserId;
         const locale = extractLocale(req) || "en";
-        const posts = await postService.getPostByUser(_id, locale);
+        const posts = await postService.getPostByUser(targetUserId, locale);
 
         res.status(200).json({ posts });
     });
 
     getPostByAuthorId = asyncHandler(async (req, res) => {
-        const profileId = req.query.profileId;
+        const profileId = req.query?.profileId ? String(req.query.profileId).trim() : "";
+        if (!profileId) {
+            return res.status(400).json({ message: "profileId is required" });
+        }
         const locale = extractLocale(req) || "en";
-        const posts = await postService.getPostByUser(profileId, locale);
+        const posts = await postService.getPublicPostsByUser(profileId, locale);
 
         res.status(200).json({ posts });
     });
 
     getLastestPostByUser = asyncHandler(async (req, res) => {
-        const { userId } = req.body;
-        const posts = await postService.getLastestPostByUser(userId);
+        const authUserId = req.userInfo?._id ? req.userInfo._id.toString() : "";
+        if (!authUserId) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
+        const requestedUserId = req.body?.userId || req.query?.userId;
+        const targetUserId =
+            requestedUserId && isAdminUser(req.userInfo) ? requestedUserId : authUserId;
+        const posts = await postService.getLastestPostByUser(targetUserId);
         res.status(200).json({ posts });
     });
 
@@ -138,7 +177,13 @@ class PostController extends Controller {
         const postId = req.query.postId;
 
         const post = await postService.getPostById(postId);
-        if (!post) return res.status(404).json({ message: "Post not found" });
+        if (
+            !post ||
+            (post.del_flag !== undefined && post.del_flag !== 0) ||
+            (!post.published && !hasPostOwnershipOrAdmin(post, req.userInfo).authorized)
+        ) {
+            return res.status(404).json({ message: "Post not found" });
+        }
         const isFollowed = await userService.isFollowed(_id, post.author._id);
         res.status(200).json({ isLiked: post.likes.includes(_id), isBookmarked: post.marked.includes(_id), isFollowed: isFollowed });
     });
@@ -184,13 +229,35 @@ class PostController extends Controller {
     });
 
     create = asyncHandler(async (req, res) => {
+        if (!req.userInfo?._id) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
         const { _id } = req.userInfo;
-        const { title, content, text, markdown, contentVersion, blocks, hero, aiContext, seo, category, tags, description } = req.body;
+        const {
+            title,
+            content,
+            text,
+            markdown,
+            contentVersion,
+            blocks,
+            hero,
+            aiContext,
+            seo,
+            category,
+            tags,
+            description,
+            image,
+            background,
+            isFreePreview,
+            lessonType,
+            mediaContent,
+        } = req.body || {};
         const locale = extractLocale(req) || "en";
 
         const user = await userService.findUserById(_id);
         if (!user) return res.status(404).json({ message: "User not found" });
 
+        // Author is always the authenticated user; draft always starts unpublished (published: false)
         const post = await postService.addPost({
             content,
             author: _id,
@@ -205,6 +272,11 @@ class PostController extends Controller {
             category,
             tags,
             description,
+            image,
+            background,
+            isFreePreview,
+            lessonType,
+            mediaContent,
         }, locale);
         if (!post) return res.status(500).json({ message: "Error when creating post" });
 
@@ -236,7 +308,22 @@ class PostController extends Controller {
     });
 
     restorePost = asyncHandler(async (req, res) => {
-        const { postId } = req.body;
+        const { postId } = req.body || {};
+        if (!req.userInfo?._id) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
+        if (!postId || !String(postId).trim()) {
+            return res.status(400).json({ message: "postId is required" });
+        }
+
+        const post = await postService.getPostById(postId);
+        if (!post) return res.status(404).json({ message: "Post not found" });
+
+        const access = hasPostOwnershipOrAdmin(post, req.userInfo);
+        if (!access.authorized) {
+            return res.status(403).json({ message: "You are not authorized to restore this post" });
+        }
+
         await postService.restorePost(postId);
         res.status(200).json({ message: "Post restored successfully" });
     });
@@ -269,15 +356,21 @@ class PostController extends Controller {
     });
 
     public = asyncHandler(async (req, res) => {
-        const publicInfo = req.body.publicInfo;
-        const { _id } = req.userInfo;
+        if (!req.userInfo?._id) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
+        const publicInfo = req.body?.publicInfo;
+        if (!publicInfo?.postId) {
+            return res.status(400).json({ message: "publicInfo.postId is required" });
+        }
         const locale = extractLocale(req) || publicInfo?.locale || "en";
         const post = await postService.getPostById(publicInfo.postId, locale);
         if (!post) return res.status(404).json({ message: "Post not found" });
 
-        const authorId = post.author?._id ? post.author._id.toString() : (post.author?.toString ? post.author.toString() : "");
-        if (authorId && authorId !== _id.toString())
+        const access = hasPostOwnershipOrAdmin(post, req.userInfo);
+        if (!access.authorized) {
             return res.status(403).json({ message: "You are not the author of this post" });
+        }
 
         const updatedPost = await postService.publicPost(publicInfo.postId, publicInfo, locale);
 
@@ -286,10 +379,24 @@ class PostController extends Controller {
 
     changePublicManager = asyncHandler(async (req, res) => {
         const { id, locale: queryLocale } = req.query;
-        const targetLocale = ["en", "vi"].includes(queryLocale) ? queryLocale : (["en", "vi"].includes(req.body.locale) ? req.body.locale : null);
-        const { published } = req.body;
+        const targetLocale = ["en", "vi"].includes(queryLocale) ? queryLocale : (["en", "vi"].includes(req.body?.locale) ? req.body.locale : null);
+        const { published } = req.body || {};
+
+        if (!req.userInfo?._id) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
+        if (!id || !String(id).trim()) {
+            return res.status(400).json({ message: "Post id is required" });
+        }
+
         const post = await postService.getPostById(id, targetLocale);
         if (!post) return res.status(404).json({ message: "Post not found" });
+
+        const access = hasPostOwnershipOrAdmin(post, req.userInfo);
+        if (!access.authorized) {
+            return res.status(403).json({ message: "You are not authorized to change this post's publication status" });
+        }
+
         if (post.published === published)
             return res.status(400).json({ message: "Post already has this status" });
         const updatedPost = await postService.updateStatusPost(id, published, targetLocale);
@@ -297,26 +404,57 @@ class PostController extends Controller {
     });
 
     update = asyncHandler(async (req, res) => {
-        const { postId, title, content, text, markdown, contentVersion, blocks, hero, aiContext, seo } = req.body;
-        const { _id } = req.userInfo;
+        if (!req.userInfo?._id) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
+        const {
+            postId,
+            title,
+            content,
+            text,
+            markdown,
+            description,
+            image,
+            background,
+            category,
+            tags,
+            contentVersion,
+            blocks,
+            hero,
+            aiContext,
+            seo,
+        } = req.body || {};
+
+        if (!postId) {
+            return res.status(400).json({ message: "postId is required" });
+        }
+
         const locale = extractLocale(req) || "en";
 
         const post = await postService.getPostById(postId, locale);
         if (!post) return res.status(404).json({ message: "Post not found" });
 
-        if (post.author._id.toString() !== _id.toString())
+        const access = hasPostOwnershipOrAdmin(post, req.userInfo);
+        if (!access.authorized) {
             return res.status(403).json({ message: "You are not the author of this post" });
+        }
 
+        // Strict field allowlist: generic update must never modify published, author, or del_flag
         const updatedPost = await postService.updatePost(postId, {
             title,
             content,
             text,
             markdown,
+            description,
+            image,
+            background,
+            category,
+            tags,
             contentVersion,
             blocks,
             hero,
             aiContext,
-            seo
+            seo,
         }, locale);
         res.status(200).json({ message: "Post updated successfully", post: updatedPost });
     });
@@ -349,7 +487,13 @@ class PostController extends Controller {
         if (postId) {
             const { _id } = req.userInfo;
             const post = await postService.getPostById(postId);
-            if (!post) return res.status(404).json({ message: "Post not found" });
+            if (
+                !post ||
+                (post.del_flag !== undefined && post.del_flag !== 0) ||
+                (!post.published && !hasPostOwnershipOrAdmin(post, req.userInfo).authorized)
+            ) {
+                return res.status(404).json({ message: "Post not found" });
+            }
             isFollowed = await userService.followUser(_id, post.author._id);
         } else {
             const userId = req.query.userId;
@@ -366,7 +510,7 @@ class PostController extends Controller {
     });
 
     initController = () => {
-        this._router.get(`${this._rootPath}`, this.getAll);
+        this._router.get(`${this._rootPath}`, AdminMiddleware, this.getAll);
         this._router.get(`${this._rootPath}/getPostToEdit`, AuthMiddleware, this.getPostToEdit);
         this._router.get(`${this._rootPath}/getPostByID/:id`, this.getPostByID);
         this._router.get(`${this._rootPath}/getPostBySlug/:slug`, this.getPostBySlug);

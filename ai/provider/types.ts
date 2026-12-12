@@ -182,6 +182,11 @@ export interface AIProvider {
  */
 export type AIErrorCode =
   | "rate_limited"
+  | "quota_exceeded"
+  | "service_unavailable"
+  | "auth_error"
+  | "invalid_request"
+  | "model_not_found"
   | "model_error"
   | "parse_error"
   | "timeout"
@@ -202,7 +207,11 @@ export class AIError extends Error {
     /** Whether retrying the same request is likely to succeed. */
     public readonly retryable: boolean,
     /** The original SDK error, for logging and debugging only. */
-    public readonly cause?: unknown
+    public readonly cause?: unknown,
+    /** Optional provider Retry-After delay in milliseconds. */
+    public readonly retryAfterMs?: number,
+    /** Optional HTTP status code reported by the provider. */
+    public readonly statusCode?: number
   ) {
     super(message);
     // Restore prototype chain in CommonJS transpilation

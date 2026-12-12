@@ -4,4 +4,6 @@ build
 
 .env*
 
-ai.log
+.DS_Store
+logs/
+*.log

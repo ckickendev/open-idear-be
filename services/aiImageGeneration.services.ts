@@ -26,6 +26,7 @@ import sharp from "sharp";
 import mongoose from "mongoose";
 import cloudinary from "../utils/cloudinary";
 import { aiImageGenerationService, type ImageGenerationRequest } from "../ai/image-generation";
+import { aiConcurrencyLimiter } from "../ai/execution/concurrencyLimiter";
 
 // These are CommonJS modules — lazy-required to avoid circular import issues
 const getModels = () => require("../models");
@@ -142,9 +143,17 @@ class AIImageGenerationOrchestratorService {
       signal,
     };
 
-    const result = providerId
-      ? await aiImageGenerationService.generateWith(providerId, genRequest)
-      : await aiImageGenerationService.generate(genRequest);
+    const result = await aiConcurrencyLimiter.runWithPermit(
+      {
+        userId: userId ? String(userId) : undefined,
+        workload: "ai_image_gen",
+        signal,
+      },
+      () =>
+        providerId
+          ? aiImageGenerationService.generateWith(providerId, genRequest)
+          : aiImageGenerationService.generate(genRequest)
+    );
 
     const usedProviderId = providerId ?? aiImageGenerationService.registry.getActive().id;
     const { MediaAsset } = getModels();

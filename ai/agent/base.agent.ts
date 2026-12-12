@@ -15,7 +15,6 @@ import type { AgentOptions, AgentResult } from "./types";
 import type { TokenUsage } from "../provider/types";
 import type { AIConfigScope } from "../config";
 import type { ZodSchema } from "zod";
-import { BrandVoiceService } from "../brand-voice";
 
 export abstract class BaseAgent<TInput extends Record<string, any> = Record<string, any>, TOutput = any> {
   /** Unique name of this agent (e.g., "PlannerAgent") */
@@ -47,25 +46,29 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
   async execute(input: TInput, options: AgentOptions = {}): Promise<AgentResult<TOutput>> {
     const scope = this.getScope();
 
-    const brandVoiceInstructions = BrandVoiceService.formatPromptInstructions(
-      input?.brandVoice || input?.brandVoiceProfile
-    );
-    const enrichedInput = {
-      brandVoiceInstructions,
-      ...input,
-    };
+    const explicitBrandVoice = options.brandVoice ?? input?.brandVoice ?? input?.brandVoiceProfile;
+    const explicitBrandVoiceId = options.brandVoiceId ?? input?.brandVoiceId;
+    const resolvedUserId = options.userId || (options.context as any)?.userId;
+    const resolvedFeatureId = options.featureId || (options.context as any)?.featureId;
+    const resolvedRequestId = options.requestId || (options.context as any)?.requestId;
 
     const facadeResult = await this.getFacade().execute<TOutput>({
       scope,
       promptName: this.promptName,
       ...(options.promptVersionOverride !== undefined && { promptVersion: options.promptVersionOverride }),
-      input: enrichedInput,
+      input,
       ...(options.context !== undefined && { context: options.context }),
       responseFormat: this.responseFormat,
       defaultModel: this.defaultModel,
       ...(this.schema !== undefined && { schema: this.schema }),
       ...(options.modelOverride !== undefined && { modelOverride: options.modelOverride }),
+      ...(options.temperatureOverride !== undefined && { temperatureOverride: options.temperatureOverride }),
+      ...(options.maxTokensOverride !== undefined && { maxTokensOverride: options.maxTokensOverride }),
       ...(options.signal !== undefined && { signal: options.signal }),
+      ...(resolvedUserId && { userId: resolvedUserId }),
+      ...(resolvedFeatureId && { featureId: resolvedFeatureId }),
+      ...(explicitBrandVoice !== undefined && { brandVoice: explicitBrandVoice }),
+      ...(explicitBrandVoiceId !== undefined && { brandVoiceId: explicitBrandVoiceId }),
     });
 
     if (!facadeResult.success) {
@@ -84,6 +87,9 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
       ...(facadeResult.tokenUsage !== undefined && { tokenUsage: facadeResult.tokenUsage }),
       executionTimeMs: facadeResult.executionTimeMs,
       estimatedCost: facadeResult.estimatedCost,
+      promptName: this.promptName,
+      ...(options.promptVersionOverride !== undefined && { promptVersion: options.promptVersionOverride }),
+      ...(resolvedRequestId && { requestId: resolvedRequestId }),
     };
   }
 
@@ -110,23 +116,26 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
   ): AsyncGenerator<string, TokenUsage, undefined> {
     const scope = this.getScope();
 
-    const brandVoiceInstructions = BrandVoiceService.formatPromptInstructions(
-      input?.brandVoice || input?.brandVoiceProfile
-    );
-    const enrichedInput = {
-      brandVoiceInstructions,
-      ...input,
-    };
+    const explicitBrandVoice = options.brandVoice ?? input?.brandVoice ?? input?.brandVoiceProfile;
+    const explicitBrandVoiceId = options.brandVoiceId ?? input?.brandVoiceId;
+    const resolvedUserId = options.userId || (options.context as any)?.userId;
+    const resolvedFeatureId = options.featureId || (options.context as any)?.featureId;
 
     return yield* this.getFacade().executeStream({
       scope,
       promptName: this.promptName,
       ...(options.promptVersionOverride !== undefined && { promptVersion: options.promptVersionOverride }),
-      input: enrichedInput,
+      input,
       ...(options.context !== undefined && { context: options.context }),
       defaultModel: this.defaultModel,
       ...(options.modelOverride !== undefined && { modelOverride: options.modelOverride }),
+      ...(options.temperatureOverride !== undefined && { temperatureOverride: options.temperatureOverride }),
+      ...(options.maxTokensOverride !== undefined && { maxTokensOverride: options.maxTokensOverride }),
       ...(options.signal !== undefined && { signal: options.signal }),
+      ...(resolvedUserId && { userId: resolvedUserId }),
+      ...(resolvedFeatureId && { featureId: resolvedFeatureId }),
+      ...(explicitBrandVoice !== undefined && { brandVoice: explicitBrandVoice }),
+      ...(explicitBrandVoiceId !== undefined && { brandVoiceId: explicitBrandVoiceId }),
     });
   }
 

@@ -10,10 +10,16 @@
 //  - Gracefully falls back to providerRegistry when prompt templates are unavailable.
 // =============================================================================
 
-import { aiExecutionFacade } from "../execution";
-import { providerRegistry } from "../provider";
 import {
-  ContentOutlineSchema,
+  aiExecutionFacade,
+  classifyAIError,
+  ConcurrencyLimitError,
+  executeProviderWithPolicy,
+} from "../execution";
+import { providerRegistry } from "../provider";
+import { promptRegistry, PromptBuilder } from "../prompt";
+import { BrandVoiceService, type BrandVoiceProfile } from "../brand-voice";
+import {
   OutlineGeneratorInputSchema,
   type ContentOutline,
   type OutlineGeneratorInput,
@@ -24,82 +30,108 @@ import {
 } from "./prompts";
 
 export class OutlineGeneratorService {
+  private isNonFallbackError(err: unknown): boolean {
+    if (!err) return false;
+    if (err instanceof ConcurrencyLimitError || (err as any)?.code === "CONCURRENCY_LIMIT_EXCEEDED") {
+      return true;
+    }
+    const status = (err as any)?.status;
+    if (status === 400 || status === 403 || status === 404) {
+      return true;
+    }
+    const classified = classifyAIError(err);
+    return (
+      classified.category === "quota_exceeded" ||
+      classified.category === "auth_error" ||
+      classified.category === "invalid_request" ||
+      classified.category === "cancelled"
+    );
+  }
+
   /**
    * Generates a comprehensive, logically sequenced content outline.
    */
   async generateOutline(
     input: OutlineGeneratorInput,
-    options: { userId?: string } = {}
+    options: {
+      userId?: string;
+      signal?: AbortSignal;
+      brandVoice?: Partial<BrandVoiceProfile>;
+      brandVoiceId?: string;
+    } = {}
   ): Promise<ContentOutline> {
-    const validated = OutlineGeneratorInputSchema.parse(input);
+    const parseResult = OutlineGeneratorInputSchema.safeParse(input);
+    if (!parseResult.success) {
+      const firstIssue = parseResult.error.issues[0];
+      const pathLabel = firstIssue?.path?.length ? firstIssue.path.join(".") : "input";
+      const validationErr = new Error(
+        `Invalid outline input (${pathLabel}): ${firstIssue?.message || "schema validation failed"}`
+      ) as Error & { status: number; code: string };
+      validationErr.status = 400;
+      validationErr.code = "VALIDATION_ERROR";
+      throw validationErr;
+    }
+    const validated = parseResult.data;
     const { idea, contentBrief, language = "en" } = validated;
 
-    const langLabel = language === "vi" ? "Vietnamese (Tiếng Việt)" : "English";
-    const systemPrompt = `You are an expert technical editorial director and SEO content architect for OpenIdear.
-Generate a structured, high-value content outline based on the idea and brief.
-CRITICAL LANGUAGE REQUIREMENT:
-All generated outline fields (title, introduction, section headings, purpose, keyPoints, conclusion, and FAQ questions & answer directions) MUST be written strictly in ${langLabel}.
-Do NOT mix languages.
-Return ONLY valid JSON matching:
-{
-  "title": "string",
-  "introduction": "string",
-  "sections": [
-    {
-      "id": "string",
-      "heading": "string",
-      "purpose": "string",
-      "keyPoints": ["string", "string", "string"]
-    }
-  ],
-  "conclusion": "string",
-  "faq": [
-    {
-      "question": "string",
-      "answerDirection": "string"
-    }
-  ]
-}`;
-
-    const userPrompt = `Title: ${idea.title}
-Target Language: ${langLabel} (ALL outline output MUST be strictly in ${langLabel})
-Hook: ${idea.hook}
-Content Type: ${idea.contentType}
-Category: ${idea.category}
-Search Intent: ${idea.searchIntent}
-Target Audience: ${(contentBrief.targetAudience || []).join(", ")}
-Tone: ${contentBrief.tone}
-Length: ${contentBrief.length}
-Objective: ${contentBrief.objective}`;
+    const promptInput = {
+      ideaTitle: idea.title,
+      ideaHook: idea.hook || idea.title,
+      contentType: idea.contentType || "guide",
+      searchIntent: idea.searchIntent || "informational",
+      category: contentBrief.category || idea.category || "General",
+      targetAudience:
+        contentBrief.targetAudience && contentBrief.targetAudience.length > 0
+          ? contentBrief.targetAudience.join(", ")
+          : idea.targetAudience || "General readers",
+      tone: contentBrief.tone || "Technical",
+      length: contentBrief.length || "Medium — 1,500–2,500 words",
+      objective: contentBrief.objective || "Educate",
+    };
 
     try {
       const facadeResult = await aiExecutionFacade.execute<ContentOutline>({
         scope: "content_studio",
         featureId: "content_studio_outline",
-        userId: options.userId,
+        promptName: CONTENT_STUDIO_OUTLINE_PROMPT_NAME,
+        promptVersion: CONTENT_STUDIO_OUTLINE_PROMPT_ACTIVE_VERSION,
+        input: promptInput,
+        context: { language },
+        ...(options.userId ? { userId: options.userId } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.brandVoice !== undefined ? { brandVoice: options.brandVoice } : {}),
+        ...(options.brandVoiceId !== undefined ? { brandVoiceId: options.brandVoiceId } : {}),
         responseFormat: "json",
         defaultModel: "fast",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
       });
 
       if (facadeResult.data && Array.isArray(facadeResult.data.sections)) {
         return facadeResult.data;
       }
+      if (facadeResult.error && this.isNonFallbackError(facadeResult.error)) {
+        throw facadeResult.error;
+      }
     } catch (err: any) {
+      if (this.isNonFallbackError(err)) {
+        throw err;
+      }
       console.warn(
-        `[OutlineGeneratorService] Facade execution failed (${err.message}), falling back to direct provider call:`
+        `[OutlineGeneratorService] Facade execution failed (${err.message}), falling back to governed provider call.`
       );
     }
 
-    return this.fallbackDirectGeneration(idea, contentBrief);
+    return this.fallbackDirectGeneration(promptInput, language, options);
   }
 
   private async fallbackDirectGeneration(
-    idea: any,
-    brief: any
+    promptInput: Record<string, string>,
+    language: string,
+    options: {
+      userId?: string;
+      signal?: AbortSignal;
+      brandVoice?: Partial<BrandVoiceProfile>;
+      brandVoiceId?: string;
+    } = {}
   ): Promise<ContentOutline> {
     let provider;
     try {
@@ -108,47 +140,73 @@ Objective: ${contentBrief.objective}`;
       throw new Error("No AI provider registered in providerRegistry");
     }
 
-    const systemPrompt = `You are an expert technical editorial director and SEO content architect for OpenIdear.
-Generate a structured, high-value content outline based on the idea and brief.
-Return ONLY valid JSON matching:
-{
-  "title": "string",
-  "introduction": "string",
-  "sections": [
-    {
-      "id": "string",
-      "heading": "string",
-      "purpose": "string",
-      "keyPoints": ["string", "string", "string"]
-    }
-  ],
-  "conclusion": "string",
-  "faq": [
-    {
-      "question": "string",
-      "answerDirection": "string"
-    }
-  ]
-}`;
+    const explicitBV = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: options.userId,
+      brandVoice: options.brandVoice,
+      brandVoiceId: options.brandVoiceId,
+    });
+    const bvInstructions = explicitBV
+      ? BrandVoiceService.formatPromptInstructions(explicitBV)
+      : "";
 
-    const userPrompt = `Title: ${idea.title}
-Hook: ${idea.hook}
-Content Type: ${idea.contentType}
-Category: ${idea.category}
-Search Intent: ${idea.searchIntent}
-Target Audience: ${(brief.targetAudience || []).join(", ")}
-Tone: ${brief.tone}
-Length: ${brief.length}
-Objective: ${brief.objective}`;
-
-    const response = await provider.generateJSON<ContentOutline>(
-      [
+    let messages: Array<{ role: "system" | "user"; content: string }>;
+    try {
+      const promptDef = await promptRegistry.get(
+        CONTENT_STUDIO_OUTLINE_PROMPT_NAME,
+        CONTENT_STUDIO_OUTLINE_PROMPT_ACTIVE_VERSION
+      );
+      const vars = promptRegistry.validateVariables(promptDef, promptInput);
+      const builder = new PromptBuilder()
+        .role(promptDef.system || "")
+        .context(`Target Language: ${language}`)
+        .userInput(promptDef.user);
+      if (bvInstructions) {
+        builder.constraint(bvInstructions);
+      }
+      const built = builder.build(vars, { strict: true });
+      messages = [
+        { role: "system", content: built.system },
+        { role: "user", content: built.user },
+      ];
+    } catch {
+      const systemPrompt = [
+        `You are an expert technical editorial director for OpenIdear. Return ONLY valid JSON matching { title, introduction, sections, conclusion, faq }.`,
+        bvInstructions,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      messages = [
         { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
+        {
+          role: "user",
+          content: `Title: ${promptInput.ideaTitle}\nHook: ${promptInput.ideaHook}\nAudience: ${promptInput.targetAudience}\nTone: ${promptInput.tone}\nLength: ${promptInput.length}\nObjective: ${promptInput.objective}`,
+        },
+      ];
+    }
+
+    const response = await executeProviderWithPolicy(
+      ({ signal }) =>
+        provider.generateJSON<ContentOutline>(
+          messages,
+          {
+            temperature: 0.4,
+            maxOutputTokens: 4000,
+            signal,
+          }
+        ),
       {
-        temperature: 0.4,
-        maxOutputTokens: 4000,
+        maxAttempts: 2,
+        attemptTimeoutMs: 30_000,
+        maxTotalDurationMs: 45_000,
+        userId: options.userId,
+        workload: "ai_text",
+        signal: options.signal,
+        metadata: {
+          featureId: "content_studio_outline",
+          provider: provider.id,
+          model: "fast",
+          operation: "outline_fallback",
+        },
       }
     );
 

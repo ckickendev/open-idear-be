@@ -8,8 +8,19 @@ class PaymentService extends Service {
 
     /**
      * Generate a unique numeric order code for payOS (required to be a positive integer).
-     * Uses timestamp + random digits to ensure uniqueness.
+     * Verifies non-collision in shared MongoDB across concurrent primary/backup instances.
      */
+    async _generateUniqueOrderCode() {
+        for (let attempt = 0; attempt < 5; attempt++) {
+            const code = this._generateOrderCode();
+            const exists = await Payment.findOne({ payosOrderCode: code }).select("_id").lean();
+            if (!exists) {
+                return code;
+            }
+        }
+        throw new ServerException("Unable to allocate unique payOS order code; please retry.");
+    }
+
     _generateOrderCode() {
         // payOS requires orderCode to be a positive integer, max 9007199254740991
         // Use last 6 digits of timestamp + 4 random digits = 10-digit number
@@ -116,7 +127,7 @@ class PaymentService extends Service {
             throw new BadRequestException("Số tiền thanh toán tối thiểu là 2,000 VND");
         }
 
-        const orderCode = this._generateOrderCode();
+        const orderCode = await this._generateUniqueOrderCode();
 
         // Build items list for payOS
         const items = validCourses.map((course) => ({
@@ -171,54 +182,79 @@ class PaymentService extends Service {
     }
 
     /**
-     * Process enrollment atomically (shared between demo and payOS flows)
-     * Uses MongoDB transaction to ensure all-or-nothing.
+     * Process enrollment atomically (shared between demo and payOS flows).
+     * Uses atomic Compare-And-Swap on Payment status ("pending" -> "paid") inside a
+     * MongoDB transaction so concurrent webhooks across Home Server & Render can never
+     * double-complete an order or double-increment course studentsCount.
      */
-    async _processEnrollments(paymentId, userId, courseIds, transactionMeta = {}) {
+    async _processEnrollments(paymentId, userId, courseIds, transactionMeta = {}, options = {}) {
+        const { idempotentOnPaid = false } = options;
         const session = await mongoose.startSession();
         session.startTransaction();
 
         try {
-            // 1. Verify payment
-            const payment = await Payment.findById(paymentId).session(session);
-            if (!payment) throw new NotFoundException("Payment not found");
-            if (payment.status !== "pending") {
-                throw new BadRequestException(`Payment is already ${payment.status}`);
+            // 1. Atomically claim payment transition ("pending" -> "paid")
+            const claimedPayment = await Payment.findOneAndUpdate(
+                { _id: paymentId, status: "pending" },
+                {
+                    $set: {
+                        status: "paid",
+                        paidAt: new Date(),
+                        transactionId: transactionMeta.transactionId || `TXN_${Date.now()}`,
+                        gatewayResponse: transactionMeta.gatewayResponse || null,
+                    },
+                },
+                { session, new: true }
+            );
+
+            if (!claimedPayment) {
+                const existingPayment = await Payment.findById(paymentId).session(session);
+                await session.abortTransaction();
+                session.endSession();
+
+                if (!existingPayment) {
+                    throw new NotFoundException("Payment not found");
+                }
+                if (existingPayment.status === "paid" && idempotentOnPaid) {
+                    return {
+                        success: true,
+                        alreadyProcessed: true,
+                        paymentId: existingPayment._id,
+                        status: "paid",
+                    };
+                }
+                throw new BadRequestException(`Payment is already ${existingPayment.status}`);
             }
 
-            // 2. Mark payment as paid
-            payment.status = "paid";
-            payment.paidAt = new Date();
-            payment.transactionId = transactionMeta.transactionId || `TXN_${Date.now()}`;
-            payment.gatewayResponse = transactionMeta.gatewayResponse || null;
-            await payment.save({ session });
-
-            // 3. Create enrollments for each course (skip if already enrolled)
-            const enrollmentPromises = courseIds.map(async (courseId) => {
+            // 2. Create enrollments for each course (track newly created enrollments to avoid double-counting students)
+            const newlyEnrolledCourseIds = [];
+            for (const courseId of courseIds) {
                 const existing = await Enrollment.findOne({
                     user: userId,
                     course: courseId,
                 }).session(session);
 
-                if (existing) return existing;
+                if (!existing) {
+                    await Enrollment.create(
+                        [
+                            {
+                                _id: new mongoose.Types.ObjectId(),
+                                user: userId,
+                                course: courseId,
+                                enrolledAt: new Date(),
+                                paymentId: claimedPayment._id,
+                                progress: 0,
+                                completedLessons: [],
+                                status: "active",
+                            },
+                        ],
+                        { session }
+                    );
+                    newlyEnrolledCourseIds.push(courseId);
+                }
+            }
 
-                return Enrollment.create(
-                    [{
-                        _id: new mongoose.Types.ObjectId(),
-                        user: userId,
-                        course: courseId,
-                        enrolledAt: new Date(),
-                        paymentId: payment._id,
-                        progress: 0,
-                        completedLessons: [],
-                        status: "active",
-                    }],
-                    { session }
-                );
-            });
-            await Promise.all(enrollmentPromises);
-
-            // 4. Add courses to user's enrolledCourses and purchasedCourses
+            // 3. Add courses to user's enrolledCourses and purchasedCourses
             await User.findByIdAndUpdate(
                 userId,
                 {
@@ -230,20 +266,18 @@ class PaymentService extends Service {
                 { session }
             );
 
-            // 5. Increment studentsCount for each course
-            const courseUpdatePromises = courseIds.map((courseId) =>
-                Course.findByIdAndUpdate(
-                    courseId,
-                    {
-                        $inc: { studentsCount: 1 },
-                        $addToSet: { enrolledUsers: userId },
-                    },
-                    { session }
-                )
-            );
+            // 4. Increment studentsCount ONLY for newly created enrollments; always ensure enrolledUsers membership
+            const newlySet = new Set(newlyEnrolledCourseIds.map((id) => id.toString()));
+            const courseUpdatePromises = courseIds.map((courseId) => {
+                const isNew = newlySet.has(courseId.toString());
+                const updateDoc = isNew
+                    ? { $inc: { studentsCount: 1 }, $addToSet: { enrolledUsers: userId } }
+                    : { $addToSet: { enrolledUsers: userId } };
+                return Course.findByIdAndUpdate(courseId, updateDoc, { session });
+            });
             await Promise.all(courseUpdatePromises);
 
-            // 6. Remove purchased courses from cart
+            // 5. Remove purchased courses from cart
             await User.findByIdAndUpdate(
                 userId,
                 { $pullAll: { cart: courseIds } },
@@ -254,17 +288,41 @@ class PaymentService extends Service {
             session.endSession();
 
             // Return populated payment
-            const result = await Payment.findById(payment._id)
-                .populate({
-                    path: "courses",
-                    select: "title slug price discountPrice",
-                    populate: { path: "thumbnail", select: "url" },
-                });
+            const result = await Payment.findById(claimedPayment._id).populate({
+                path: "courses",
+                select: "title slug price discountPrice",
+                populate: { path: "thumbnail", select: "url" },
+            });
 
             return result;
         } catch (error) {
-            await session.abortTransaction();
+            try {
+                if (session.inTransaction && session.inTransaction()) {
+                    await session.abortTransaction();
+                }
+            } catch {}
             session.endSession();
+
+            // Handle concurrent replica-set WriteConflict or Enrollment E11000 unique race across two instances
+            const isConcurrencyConflict =
+                error?.code === 11000 ||
+                error?.code === 112 ||
+                (typeof error?.hasErrorLabel === "function" &&
+                    error.hasErrorLabel("TransientTransactionError")) ||
+                /WriteConflict|E11000/i.test(error?.message || "");
+
+            if (idempotentOnPaid && isConcurrencyConflict) {
+                const settled = await Payment.findById(paymentId);
+                if (settled && settled.status === "paid") {
+                    return {
+                        success: true,
+                        alreadyProcessed: true,
+                        paymentId: settled._id,
+                        status: "paid",
+                    };
+                }
+            }
+
             if (error.status) throw error;
             throw new ServerException(`Payment processing failed: ${error.message}`);
         }
@@ -327,15 +385,35 @@ class PaymentService extends Service {
 
         // Only process if payment code indicates success
         if (webhookData.code === "00") {
-            return this._processEnrollments(payment._id, payment.user, payment.courses, {
-                transactionId: webhookData.reference || `PAYOS_${orderCode}`,
-                gatewayResponse: webhookData,
-            });
+            return this._processEnrollments(
+                payment._id,
+                payment.user,
+                payment.courses,
+                {
+                    transactionId: webhookData.reference || `PAYOS_${orderCode}`,
+                    gatewayResponse: webhookData,
+                },
+                { idempotentOnPaid: true }
+            );
         } else {
-            // Payment failed or cancelled
-            payment.status = "failed";
-            payment.gatewayResponse = webhookData;
-            await payment.save();
+            // Payment failed or cancelled — use atomic CAS on status="pending" so out-of-order
+            // failure webhooks can NEVER overwrite a payment already marked "paid" on another instance
+            const updatedFailed = await Payment.findOneAndUpdate(
+                { _id: payment._id, status: "pending" },
+                { $set: { status: "failed", gatewayResponse: webhookData } },
+                { new: true }
+            );
+            if (!updatedFailed) {
+                const current = await Payment.findById(payment._id);
+                console.log(
+                    `[payOS Webhook] Ignored non-00 webhook (${webhookData.code}) for non-pending payment ${payment._id} (current status: ${current?.status}).`
+                );
+                return {
+                    success: current?.status === "paid",
+                    alreadyProcessed: true,
+                    status: current?.status || payment.status,
+                };
+            }
             console.log(`[payOS Webhook] Payment ${payment._id} marked as failed. Code: ${webhookData.code}`);
             return { success: false, status: "failed" };
         }

@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const { Service } = require("../core");
 const { AIJob, MediaAsset } = require("../models");
 const mongoose = require("mongoose");
@@ -7,17 +8,21 @@ class AIQueueService extends Service {
    * Enqueues a new background AI metadata job for a media asset.
    */
   async enqueue(mediaAssetId, userId, options = {}) {
-    // 1. Create the queue job
+    const fingerprint = `media_metadata_${String(mediaAssetId)}`;
     const job = new AIJob({
+      type: "media_metadata",
+      capability: "media_metadata",
+      user: userId,
       mediaAssetId,
-      userId,
-      status: "pending",
+      inputFingerprint: fingerprint,
+      status: "queued",
+      attempts: 0,
+      maxAttempts: options.maxAttempts || 3,
       runAt: new Date(),
       forceOverwrite: !!options.forceOverwrite,
     });
     await job.save();
 
-    // 2. Ensure media asset status is set to pending
     await MediaAsset.updateOne(
       { _id: mediaAssetId },
       { $set: { aiStatus: "pending", aiError: null, aiRetryCount: 0 } }
@@ -27,20 +32,25 @@ class AIQueueService extends Service {
   }
 
   /**
-   * Atomically acquires and locks the next pending job.
+   * Atomically acquires and locks the next eligible media_metadata job with a unique fencing lockToken.
    */
-  async acquireNextJob(workerId) {
+  async acquireNextJob(workerId, lockToken = crypto.randomBytes(8).toString("hex")) {
     const now = new Date();
     return await AIJob.findOneAndUpdate(
       {
-        status: "pending",
-        runAt: { $lte: now },
+        $and: [
+          { $or: [{ type: "media_metadata" }, { type: { $exists: false }, mediaAssetId: { $ne: null } }] },
+          { status: { $in: ["queued", "pending"] } },
+          { runAt: { $lte: now } },
+        ],
       },
       {
         $set: {
           status: "processing",
           lockedAt: now,
           lockedBy: workerId,
+          lockToken,
+          startedAt: now,
         },
       },
       {
@@ -50,19 +60,60 @@ class AIQueueService extends Service {
     );
   }
 
+  _buildOwnershipFilter(jobId, ownership = {}) {
+    const filter = {
+      _id: jobId,
+      status: "processing",
+    };
+    if (ownership.workerId) {
+      filter.lockedBy = ownership.workerId;
+    }
+    if (ownership.lockToken) {
+      filter.lockToken = ownership.lockToken;
+    }
+    if (ownership.expectedLockedAt) {
+      filter.lockedAt = ownership.expectedLockedAt;
+    }
+    return filter;
+  }
+
   /**
-   * Marks a job as completed and updates the MediaAsset metadata.
+   * Marks a job as completed and updates MediaAsset metadata ONLY if the caller still owns the job lease.
+   * Prevents a stale/paused worker from committing results after losing lease ownership.
    */
-  async completeJob(jobId, mediaAssetId, aiResult, forceOverwrite = false) {
+  async completeJob(jobId, mediaAssetId, aiResult, forceOverwrite = false, ownership = {}) {
+    const ownershipFilter = this._buildOwnershipFilter(jobId, ownership);
     const session = await mongoose.startSession();
+    let committed = false;
+
     try {
       await session.withTransaction(async () => {
-        // 1. Fetch current media asset to inspect existing user-written metadata
+        const generatedAt = new Date();
+
+        // 1. Atomically verify lease ownership & transition job to completed FIRST
+        const claimedJob = await AIJob.findOneAndUpdate(
+          ownershipFilter,
+          {
+            $set: {
+              status: "completed",
+              error: null,
+              completedAt: generatedAt,
+              lockedAt: null,
+              lockedBy: null,
+              lockToken: null,
+            },
+          },
+          { session, new: true }
+        );
+
+        if (!claimedJob) {
+          committed = false;
+          return;
+        }
+
+        // 2. Fetch current media asset to inspect existing user-written metadata
         const asset = await MediaAsset.findOne({ _id: mediaAssetId }).session(session);
         if (asset) {
-          const generatedAt = new Date();
-
-          // Prepare updates
           const updates = {
             aiStatus: "completed",
             aiError: null,
@@ -77,15 +128,12 @@ class AIQueueService extends Service {
           };
 
           if (forceOverwrite) {
-            // Overwrite all fields, clear user-edited fields tracking
             updates.altText = aiResult.altText;
             updates.description = aiResult.description;
             updates.tags = aiResult.tags;
             updates.userEditedFields = [];
           } else {
-            // Auto-apply merge rules: Only overwrite fields that the user has not explicitly modified
             const editedFields = asset.userEditedFields || [];
-
             if (!editedFields.includes("altText")) {
               updates.altText = aiResult.altText;
             }
@@ -100,106 +148,176 @@ class AIQueueService extends Service {
           await MediaAsset.updateOne({ _id: mediaAssetId }, { $set: updates }).session(session);
         }
 
-        // 2. Mark the queue job as completed
-        await AIJob.updateOne(
-          { _id: jobId },
-          { $set: { status: "completed", error: null } }
-        ).session(session);
+        committed = true;
       });
     } finally {
       await session.endSession();
     }
+
+    if (!committed) {
+      console.warn(
+        `[AIQueueService] Rejected stale completeJob commit for job ${jobId} (worker ownership lost).`
+      );
+      return { committed: false, reason: "stale_worker_ownership_lost" };
+    }
+
+    return { committed: true };
   }
 
   /**
-   * Registers a job failure. Increments retry count and sets backoff
-   * or marks it as failed if retries are exhausted.
+   * Registers a job failure with atomic ownership fencing.
+   * Increments attempts and sets exponential backoff, or marks terminal failed if retries are exhausted.
    */
-  async failJob(jobId, mediaAssetId, errorMsg) {
-    const job = await AIJob.findById(jobId);
-    if (!job) return;
+  async failJob(jobId, mediaAssetId, errorMsg, ownership = {}) {
+    const job = await AIJob.findOne(this._buildOwnershipFilter(jobId, ownership));
+    if (!job) {
+      return { updated: false, reason: "stale_worker_ownership_lost" };
+    }
 
-    const newRetryCount = job.retryCount + 1;
-    const isExhausted = newRetryCount >= job.maxRetries;
+    const currentAttempts =
+      typeof job.attempts === "number"
+        ? job.attempts
+        : typeof job.retryCount === "number"
+          ? job.retryCount
+          : 0;
+    const maxAttempts =
+      typeof job.maxAttempts === "number"
+        ? job.maxAttempts
+        : typeof job.maxRetries === "number"
+          ? job.maxRetries
+          : 3;
 
-    if (isExhausted) {
-      // Retries exhausted - mark job and media asset as failed
-      const session = await mongoose.startSession();
-      try {
-        await session.withTransaction(async () => {
-          await AIJob.updateOne(
-            { _id: jobId },
-            { $set: { status: "failed", error: errorMsg, retryCount: newRetryCount } }
-          ).session(session);
+    const newAttempts = currentAttempts + 1;
+    const isExhausted = newAttempts >= maxAttempts;
+    const ownershipFilter = this._buildOwnershipFilter(jobId, {
+      workerId: ownership.workerId ?? job.lockedBy,
+      lockToken: ownership.lockToken ?? job.lockToken,
+      expectedLockedAt: ownership.expectedLockedAt ?? job.lockedAt,
+    });
+
+    let updated = false;
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        if (isExhausted) {
+          const claimed = await AIJob.findOneAndUpdate(
+            ownershipFilter,
+            {
+              $set: {
+                status: "failed",
+                error: errorMsg,
+                attempts: newAttempts,
+                completedAt: new Date(),
+                lockedAt: null,
+                lockedBy: null,
+                lockToken: null,
+              },
+            },
+            { session, new: true }
+          );
+          if (!claimed) return;
 
           await MediaAsset.updateOne(
             { _id: mediaAssetId },
-            { $set: { aiStatus: "failed", aiError: errorMsg, aiRetryCount: newRetryCount } }
+            { $set: { aiStatus: "failed", aiError: errorMsg, aiRetryCount: newAttempts } }
           ).session(session);
-        });
-      } finally {
-        await session.endSession();
-      }
-    } else {
-      // Calculate exponential backoff: 30s, 60s, 120s...
-      const delaySec = 30 * Math.pow(2, newRetryCount - 1);
-      const nextRun = new Date(Date.now() + delaySec * 1000);
+          updated = true;
+        } else {
+          const delaySec = 30 * Math.pow(2, newAttempts - 1);
+          const nextRun = new Date(Date.now() + delaySec * 1000);
 
-      const session = await mongoose.startSession();
-      try {
-        await session.withTransaction(async () => {
-          await AIJob.updateOne(
-            { _id: jobId },
+          const claimed = await AIJob.findOneAndUpdate(
+            ownershipFilter,
             {
               $set: {
-                status: "pending",
+                status: "queued",
                 runAt: nextRun,
                 error: errorMsg,
-                retryCount: newRetryCount,
+                attempts: newAttempts,
                 lockedAt: null,
                 lockedBy: null,
+                lockToken: null,
               },
-            }
-          ).session(session);
+            },
+            { session, new: true }
+          );
+          if (!claimed) return;
 
-          // Update media asset to reflect current retry count/state
           await MediaAsset.updateOne(
             { _id: mediaAssetId },
             {
               $set: {
                 aiStatus: "pending",
-                aiError: `Attempt ${newRetryCount} failed: ${errorMsg}`,
-                aiRetryCount: newRetryCount,
+                aiError: `Attempt ${newAttempts} failed: ${errorMsg}`,
+                aiRetryCount: newAttempts,
               },
             }
           ).session(session);
-        });
-      } finally {
-        await session.endSession();
-      }
+          updated = true;
+        }
+      });
+    } finally {
+      await session.endSession();
     }
+
+    return { updated, isExhausted };
   }
 
   /**
-   * Recovers crashed/abandoned processing jobs (lease renewal timeout).
+   * Safely releases an active job lease on graceful worker shutdown without incrementing attempts.
+   */
+  async releaseJobLease(jobId, workerId, lockToken = null) {
+    if (!jobId || !workerId || mongoose.connection.readyState !== 1) {
+      return false;
+    }
+
+    const filter = this._buildOwnershipFilter(jobId, { workerId, lockToken });
+    const released = await AIJob.findOneAndUpdate(
+      filter,
+      {
+        $set: {
+          status: "queued",
+          runAt: new Date(),
+          lockedAt: null,
+          lockedBy: null,
+          lockToken: null,
+        },
+      },
+      { new: true }
+    );
+
+    return Boolean(released);
+  }
+
+  /**
+   * Atomically recovers crashed/abandoned media_metadata processing jobs past leaseDurationMs.
    */
   async recoverStuckJobs(leaseDurationMs = 5 * 60 * 1000) {
     const cutoff = new Date(Date.now() - leaseDurationMs);
-    
-    // Find all processing jobs locked past cutoff
+
     const stuckJobs = await AIJob.find({
-      status: "processing",
-      lockedAt: { $lt: cutoff },
+      $and: [
+        { $or: [{ type: "media_metadata" }, { type: { $exists: false }, mediaAssetId: { $ne: null } }] },
+        { status: "processing" },
+        { lockedAt: { $lt: cutoff } },
+      ],
     });
 
     let recovered = 0;
     for (const job of stuckJobs) {
-      await this.failJob(
+      const res = await this.failJob(
         job._id,
         job.mediaAssetId,
-        `Job lease timeout: worker did not complete the job within ${leaseDurationMs / 1000}s.`
+        `Job lease timeout: worker did not complete the job within ${leaseDurationMs / 1000}s.`,
+        {
+          workerId: job.lockedBy,
+          lockToken: job.lockToken,
+          expectedLockedAt: job.lockedAt,
+        }
       );
-      recovered++;
+      if (res && res.updated) {
+        recovered++;
+      }
     }
 
     return recovered;

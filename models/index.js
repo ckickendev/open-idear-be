@@ -23,6 +23,7 @@ const MediaAsset = require("./mediaAsset.schema");
 const MediaFolder = require("./mediaFolder.schema");
 const Asset = require("./asset.schema");
 const AIJob = require("./aiJob.schema");
+const DistributedLock = require("./distributedLock.schema");
 const BrandVoice = require("./brandVoice.schema");
 const LessonIntelligence = require("./lessonIntelligence.schema");
 const KnowledgeCheck = require("./knowledgeCheck.schema");
@@ -76,6 +77,7 @@ module.exports = {
   MediaFolder,
   Asset,
   AIJob,
+  DistributedLock,
   BrandVoice,
   LessonIntelligence,
   KnowledgeCheck,

@@ -11,13 +11,13 @@
 import { providerRegistry } from "./registry";
 import type { AIProvider } from "./types";
 import { AIError } from "./types";
+import { classifyAIError } from "../execution/retryPolicy";
 
 export class FallbackStrategy {
   /**
    * Resolves the primary provider, falling back to a secondary registered provider
-   * if the primary execution fails.
-   *
-   * @param executeFn Callback to perform the actual provider operation.
+   * ONLY if the primary failure is eligible for failover (never on cancelled,
+   * 400, 401, 403, quota_exceeded, or parse_error).
    */
   async executeWithFallback<T>(
     executeFn: (provider: AIProvider) => Promise<T>
@@ -33,14 +33,21 @@ export class FallbackStrategy {
 
     let lastError: Error | undefined;
 
-    // Iterate through registered providers (e.g., primary "gemini", then secondary "openai" or backup)
-    for (const providerId of providerIds) {
+    for (let i = 0; i < providerIds.length; i++) {
+      const providerId = providerIds[i];
       try {
         const provider = providerRegistry.get(providerId);
         return await executeFn(provider);
       } catch (err: any) {
-        console.error(`[FallbackStrategy] Provider "${providerId}" failed. Attempting next fallback... Error: ${err.message}`);
         lastError = err;
+        const classified = classifyAIError(err);
+        const hasNext = i < providerIds.length - 1;
+        if (!classified.failoverEligible || !hasNext) {
+          throw err;
+        }
+        console.warn(
+          `[FallbackStrategy] Provider "${providerId}" failed (${classified.reason}). Failing over to "${providerIds[i + 1]}".`
+        );
       }
     }
 

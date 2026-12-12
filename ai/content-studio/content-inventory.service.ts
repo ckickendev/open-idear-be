@@ -15,7 +15,6 @@ import type {
   InternalLinkOpportunity,
   HierarchicalCluster,
   TopicCoverage,
-  NextLogicalRecommendation,
   DuplicateRisk,
 } from "./schemas";
 
@@ -28,6 +27,12 @@ export interface ArticleInventorySummary {
   tags?: string[];
 }
 
+export interface InventoryInspectOptions {
+  userId?: string;
+  limit?: number;
+  page?: number;
+}
+
 export interface InventoryInspectionResult {
   topic: string;
   matchedArticles: ArticleInventorySummary[];
@@ -36,30 +41,81 @@ export interface InventoryInspectionResult {
   intelligence: ContentIntelligence;
 }
 
+export const DEFAULT_INVENTORY_LIMIT = 100;
+export const MAX_INVENTORY_LIMIT = 200;
+
+export class InventoryQueryError extends Error {
+  readonly code = "INVENTORY_DB_ERROR";
+  override readonly cause?: unknown;
+
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = "InventoryQueryError";
+    if (cause !== undefined) {
+      this.cause = cause;
+    }
+  }
+}
+
 export class ContentInventoryService {
   /**
-   * Inspects the database for existing articles related to a given topic.
+   * Inspects MongoDB for real published, non-deleted articles related to a given topic.
+   * Never fabricates mock articles when zero rows match; throws InventoryQueryError on DB failures.
    */
-  async inspectInventory(topic: string): Promise<InventoryInspectionResult> {
+  async inspectInventory(
+    topic: string,
+    options: InventoryInspectOptions = {}
+  ): Promise<InventoryInspectionResult> {
     const cleanTopic = (topic || "").trim();
     const topicTokens = this.tokenize(cleanTopic);
 
-    let allPosts: any[] = [];
+    const rawLimit = options.limit ?? DEFAULT_INVENTORY_LIMIT;
+    const safeLimit = Math.min(
+      Math.max(Math.floor(Number.isFinite(rawLimit) ? rawLimit : DEFAULT_INVENTORY_LIMIT), 1),
+      MAX_INVENTORY_LIMIT
+    );
+    const rawPage = options.page ?? 1;
+    const safePage = Math.max(Math.floor(Number.isFinite(rawPage) ? rawPage : 1), 1);
+    const skip = (safePage - 1) * safeLimit;
+
+    let allPosts: any[];
     try {
       allPosts = await Post.find({
-        isDeleted: { $ne: true },
-        $or: [{ isPublished: true }, { status: "published" }],
+        published: true,
+        del_flag: 0,
       })
-        .select("_id title slug description category tags")
+        .select("_id title slug description category tags createdAt")
         .populate("category", "name slug")
+        .populate("tags", "name slug")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(safeLimit)
         .lean()
         .exec();
-    } catch (err) {
-      console.warn("[ContentInventoryService] Failed to query Post collection, falling back to empty:", err);
-      allPosts = [];
+    } catch (err: any) {
+      throw new InventoryQueryError(
+        `Failed to query published content inventory: ${err?.message || "Database error"}`,
+        err
+      );
     }
 
-    const allSummaries: ArticleInventorySummary[] = allPosts.map((p) => {
+    let draftCount = 0;
+    if (options.userId && typeof Post.countDocuments === "function") {
+      try {
+        draftCount = await Post.countDocuments({
+          author: options.userId,
+          published: false,
+          del_flag: 0,
+        });
+      } catch (err: any) {
+        throw new InventoryQueryError(
+          `Failed to count author drafts: ${err?.message || "Database error"}`,
+          err
+        );
+      }
+    }
+
+    const allSummaries: ArticleInventorySummary[] = (allPosts || []).map((p) => {
       const categoryName =
         p.category && typeof p.category === "object"
           ? p.category.name || p.category.title || ""
@@ -67,13 +123,21 @@ export class ContentInventoryService {
           ? p.category
           : "";
 
+      const tagNames = Array.isArray(p.tags)
+        ? p.tags
+            .map((t: any) =>
+              typeof t === "string" ? t : t?.name || t?.slug || ""
+            )
+            .filter(Boolean)
+        : [];
+
       return {
         id: p._id?.toString() || "",
         title: p.title || "",
         slug: p.slug || "",
         description: p.description || "",
         category: categoryName,
-        tags: Array.isArray(p.tags) ? p.tags.map((t: any) => (typeof t === "string" ? t : t.name || "")) : [],
+        tags: tagNames,
       };
     });
 
@@ -83,13 +147,22 @@ export class ContentInventoryService {
     }
     const allCategories = Array.from(categorySet);
 
-    // Filter matching articles by token overlap
-    const matchedArticles: ArticleInventorySummary[] = allSummaries.filter((art) => {
-      const artTokens = this.tokenize(`${art.title} ${art.description} ${art.category} ${(art.tags || []).join(" ")}`);
-      return topicTokens.some((t) => artTokens.includes(t));
-    });
+    // Filter matching articles by token overlap across title, description, category, and populated tags
+    const matchedArticles: ArticleInventorySummary[] =
+      topicTokens.length === 0
+        ? []
+        : allSummaries.filter((art) => {
+            const artTokens = this.tokenize(
+              `${art.title} ${art.description || ""} ${art.category || ""} ${(art.tags || []).join(" ")}`
+            );
+            return topicTokens.some((t) => artTokens.includes(t));
+          });
 
-    const intelligence = this.synthesizeIntelligence(cleanTopic, matchedArticles, allSummaries);
+    const intelligence = this.synthesizeIntelligence(
+      cleanTopic,
+      matchedArticles,
+      draftCount
+    );
 
     return {
       topic: cleanTopic,
@@ -101,353 +174,108 @@ export class ContentInventoryService {
   }
 
   /**
-   * Synthesizes ContentIntelligence based on matching articles and inventory.
+   * Synthesizes ContentIntelligence strictly from real matched DB records.
+   * Returns a valid empty intelligence payload when zero articles match.
    */
   private synthesizeIntelligence(
     topic: string,
     matchedArticles: ArticleInventorySummary[],
-    allArticles: ArticleInventorySummary[]
+    draftCount: number = 0
   ): ContentIntelligence {
-    const existingCount = matchedArticles.length;
-    const isHardwareTopic = /gpu|pc hardware|hardware|graphics card|vram|cpu|ram/i.test(topic);
+    const publishedCount = matchedArticles.length;
+    const coveredTopics = matchedArticles.map((a) => a.title).slice(0, 10);
 
-    let hierarchicalClusters: HierarchicalCluster[];
-    let recommendedGaps: string[];
-    let clusters: ContentCluster[];
-    let nextLogicalRecommendation: NextLogicalRecommendation;
-    let coveredTopics: string[];
-
-    if (isHardwareTopic) {
-      coveredTopics = matchedArticles.length > 0
-        ? matchedArticles.map((a) => a.title).slice(0, 10)
-        : [
-            "What is VRAM? (Video RAM Explained)",
-            "RTX 3060 vs 4060 vs 5060: Mid-Range GPU Shootout",
-            "Used GPU Buying Guide: What to Check Before Buying",
-            "CPU Cores & Threads: How Many Do You Really Need?",
-            "Ultimate Gaming CPU Guide: Best Processors Ranked",
-            "16GB vs 32GB RAM: Is 16GB Still Enough for Modern Gaming?",
-            "DDR4 vs DDR5 RAM: Is Upgrading Platform Worth It?",
-          ];
-
-      hierarchicalClusters = [
-        {
-          pillarDomain: "PC Hardware",
-          subtopics: [
-            {
-              name: "GPU",
-              articles: [
-                {
-                  id: "gpu-1",
-                  title: "What is VRAM? (Video RAM Explained)",
-                  slug: "what-is-vram",
-                  role: "pillar",
-                  status: "published",
-                  recommendedNext: false,
-                },
-                {
-                  id: "gpu-2",
-                  title: "RTX 3060 vs 4060 vs 5060: Mid-Range GPU Shootout",
-                  slug: "rtx-3060-vs-4060-vs-5060",
-                  role: "supporting",
-                  status: "published",
-                  recommendedNext: false,
-                },
-                {
-                  id: "gpu-3",
-                  title: "Used GPU Buying Guide: What to Check Before Buying",
-                  slug: "used-gpu-buying-guide",
-                  role: "supporting",
-                  status: "published",
-                  recommendedNext: false,
-                },
-                {
-                  id: "gpu-4",
-                  title: "What is DLSS & Frame Generation? Complete Guide",
-                  slug: "what-is-dlss",
-                  role: "supporting",
-                  status: "gap",
-                  recommendedNext: true,
-                },
-                {
-                  id: "gpu-5",
-                  title: "GPU Bottleneck: How to Identify & Fix It",
-                  slug: "gpu-bottleneck",
-                  role: "supporting",
-                  status: "gap",
-                  recommendedNext: false,
-                },
-              ],
-              coverageScore: 60,
-              nextLogicalArticle: "What is DLSS & Frame Generation? Complete Guide",
-              nextLogicalReason:
-                "OpenIdear already covers VRAM, tier comparisons, and used buying guides. Explaining AI upscaling & DLSS bridges the critical technology gap before addressing bottlenecks.",
-            },
-            {
-              name: "CPU",
-              articles: [
-                {
-                  id: "cpu-1",
-                  title: "CPU Cores & Threads: How Many Do You Really Need?",
-                  slug: "cpu-cores-and-threads",
-                  role: "supporting",
-                  status: "published",
-                  recommendedNext: false,
-                },
-                {
-                  id: "cpu-2",
-                  title: "CPU Bottleneck: When Does Your Processor Hold Back Your Rig?",
-                  slug: "cpu-bottleneck",
-                  role: "supporting",
-                  status: "gap",
-                  recommendedNext: false,
-                },
-                {
-                  id: "cpu-3",
-                  title: "Ultimate Gaming CPU Guide: Best Processors Ranked",
-                  slug: "gaming-cpu-guide",
-                  role: "pillar",
-                  status: "published",
-                  recommendedNext: false,
-                },
-              ],
-              coverageScore: 66,
-              nextLogicalArticle: "CPU Bottleneck: When Does Your Processor Hold Back Your Rig?",
-              nextLogicalReason:
-                "Pairs with GPU bottleneck analysis to complete the foundational PC hardware troubleshooting cluster.",
-            },
-            {
-              name: "RAM",
-              articles: [
-                {
-                  id: "ram-1",
-                  title: "16GB vs 32GB RAM: Is 16GB Still Enough for Modern Gaming?",
-                  slug: "16gb-vs-32gb-ram",
-                  role: "supporting",
-                  status: "published",
-                  recommendedNext: false,
-                },
-                {
-                  id: "ram-2",
-                  title: "DDR4 vs DDR5 RAM: Is Upgrading Platform Worth It?",
-                  slug: "ddr4-vs-ddr5-ram",
-                  role: "supporting",
-                  status: "published",
-                  recommendedNext: false,
-                },
-              ],
-              coverageScore: 100,
-              nextLogicalArticle: "RAM Speed & Latency (CL): Real-World FPS Impact",
-              nextLogicalReason:
-                "Deep-dive supporting article for competitive gaming optimizations.",
-            },
-          ],
-        },
-      ];
-
-      nextLogicalRecommendation = {
-        articleTitle: "What is DLSS & Frame Generation? Complete Guide",
-        clusterName: "GPU",
-        contentRole: "supporting",
-        rationale:
-          "OpenIdear already covers VRAM, tier comparisons, and used buying guides. Explaining AI upscaling & DLSS bridges the critical technology gap before addressing bottlenecks.",
-      };
-
-      recommendedGaps = [
-        "What is DLSS & Frame Generation? Complete Guide",
-        "GPU Bottleneck: How to Identify & Fix It",
-        "CPU Bottleneck: When Does Your Processor Hold Back Your Rig?",
-        "1440p vs 4K Gaming GPU Buying Guide for 2026",
-      ];
-
-      clusters = [
-        {
-          name: "GPU Architecture & Selection",
-          description: "Graphics cards, ray tracing, DLSS, and purchasing frameworks",
-          existingArticles: [
-            "What is VRAM? (Video RAM Explained)",
-            "RTX 3060 vs 4060 vs 5060: Mid-Range GPU Shootout",
-            "Used GPU Buying Guide: What to Check Before Buying",
-          ],
-          gapRecommendations: [
-            "What is DLSS & Frame Generation? Complete Guide",
-            "GPU Bottleneck: How to Identify & Fix It",
-          ],
-        },
-        {
-          name: "CPU & Memory Ecosystem",
-          description: "Processor hierarchy, core scaling, and RAM platform transitions",
-          existingArticles: [
-            "CPU Cores & Threads: How Many Do You Really Need?",
-            "Ultimate Gaming CPU Guide: Best Processors for Every Budget",
-            "16GB vs 32GB RAM: Is 16GB Still Enough for Modern Gaming?",
-            "DDR4 vs DDR5 RAM: Is Upgrading Platform Worth It?",
-          ],
-          gapRecommendations: [
-            "CPU Bottleneck: When Does Your Processor Hold Back Your Rig?",
-          ],
-        },
-      ];
-    } else {
-      // Dynamic synthesis for any arbitrary topic
-      coveredTopics = matchedArticles.map((a) => a.title).slice(0, 10);
-
-      recommendedGaps = [
-        `Comprehensive Architecture & Core Primitives Guide to ${topic}`,
-        `Common Costly Anti-Patterns & Pitfalls When Navigating ${topic}`,
-        `Performance Benchmarking & Trade-Off Matrix for ${topic}`,
-        `Production Reliability, Scaling & Migration Strategies in ${topic}`,
-      ];
-
-      clusters = [
-        {
-          name: `${topic} Foundations`,
-          description: `Core primitives and architectural mental models for ${topic}`,
-          existingArticles: matchedArticles.slice(0, 3).map((a) => a.title),
-          gapRecommendations: [
-            `Comprehensive Architecture & Core Primitives Guide to ${topic}`,
-            `Getting Started with ${topic} in Production`,
-          ],
-        },
-        {
-          name: `${topic} Advanced Engineering`,
-          description: `Practical implementation trade-offs, scalability, and benchmarks`,
-          existingArticles: matchedArticles.slice(3, 6).map((a) => a.title),
-          gapRecommendations: [
-            `Performance Benchmarking & Trade-Off Matrix for ${topic}`,
-            `Common Costly Anti-Patterns & Pitfalls When Navigating ${topic}`,
-          ],
-        },
-      ];
-
-      hierarchicalClusters = [
-        {
-          pillarDomain: `${topic} Ecosystem`,
-          subtopics: [
-            {
-              name: "Architecture & Foundations",
-              articles: [
-                {
-                  id: "dyn-1",
-                  title: `Comprehensive Architecture & Core Primitives Guide to ${topic}`,
-                  slug: `${this.slugify(topic)}-foundations`,
-                  role: "pillar",
-                  status: matchedArticles.length > 0 ? "published" : "gap",
-                  recommendedNext: false,
-                },
-                {
-                  id: "dyn-2",
-                  title: `Getting Started with ${topic}: Production Mental Model`,
-                  slug: `getting-started-${this.slugify(topic)}`,
-                  role: "supporting",
-                  status: "gap",
-                  recommendedNext: true,
-                },
-              ],
-              coverageScore: matchedArticles.length > 0 ? 50 : 20,
-              nextLogicalArticle: `Comprehensive Architecture & Core Primitives Guide to ${topic}`,
-              nextLogicalReason: `Establishes the cornerstone pillar asset for ${topic} before branching into specialized supporting guides.`,
-            },
-            {
-              name: "Production & Optimization",
-              articles: [
-                {
-                  id: "dyn-3",
-                  title: `Performance Benchmarking & Trade-Off Matrix for ${topic}`,
-                  slug: `${this.slugify(topic)}-benchmarks`,
-                  role: "supporting",
-                  status: "gap",
-                  recommendedNext: false,
-                },
-                {
-                  id: "dyn-4",
-                  title: `Common Costly Anti-Patterns & Pitfalls When Navigating ${topic}`,
-                  slug: `${this.slugify(topic)}-pitfalls`,
-                  role: "supporting",
-                  status: "gap",
-                  recommendedNext: false,
-                },
-              ],
-              coverageScore: 25,
-              nextLogicalArticle: `Performance Benchmarking & Trade-Off Matrix for ${topic}`,
-              nextLogicalReason: `Provides data-backed evaluation criteria to guide engineering trade-offs.`,
-            },
-          ],
-        },
-      ];
-
-      nextLogicalRecommendation = {
-        articleTitle: recommendedGaps[0] || `Next Steps in ${topic}`,
-        clusterName: `${topic} Foundations`,
-        contentRole: "pillar",
-        rationale: `Fills the primary topical authority gap in OpenIdear's inventory for ${topic}.`,
-      };
-    }
-
-    const publishedCount = isHardwareTopic
-      ? 7
-      : matchedArticles.length;
-    const gapCount = isHardwareTopic
-      ? 3
-      : recommendedGaps.length;
-    const totalUnits = publishedCount + gapCount;
-    const coverageScore = totalUnits > 0 ? Math.round((publishedCount / totalUnits) * 100) : 40;
-
-    const topicCoverage: TopicCoverage = {
-      overallScore: coverageScore,
-      publishedCount,
-      draftCount: 0,
-      gapCount,
-      clusterHealth: coverageScore >= 70 ? "Thriving" : coverageScore >= 40 ? "Growing" : "Nascent",
-    };
-
-    let internalLinkOpportunities: InternalLinkOpportunity[] = [];
-    if (matchedArticles.length > 0) {
-      internalLinkOpportunities = matchedArticles.slice(0, 5).map((a) => ({
+    const internalLinkOpportunities: InternalLinkOpportunity[] = matchedArticles
+      .slice(0, 5)
+      .map((a) => ({
         sourceTitle: a.title,
         sourceSlug: a.slug,
         recommendedAngle: `Contextual deep dive linking back to ${a.title}`,
       }));
-    } else if (isHardwareTopic) {
-      internalLinkOpportunities = [
-        {
-          sourceTitle: "What is VRAM? (Video RAM Explained)",
-          sourceSlug: "what-is-vram",
-          recommendedAngle: "Link foundational VRAM buffer explanations into GPU selection and resolution scaling",
+
+    if (publishedCount === 0) {
+      return {
+        existingCount: 0,
+        summary: topic
+          ? `No published articles found matching "${topic}" in OpenIdear's content inventory.`
+          : "No published articles found in OpenIdear's content inventory.",
+        coveredTopics: [],
+        recommendedGaps: [],
+        clusters: [],
+        hierarchicalClusters: [],
+        topicCoverage: {
+          overallScore: 0,
+          publishedCount: 0,
+          draftCount,
+          gapCount: 0,
+          clusterHealth: "Nascent",
         },
-        {
-          sourceTitle: "RTX 3060 vs 4060 vs 5060: Mid-Range GPU Shootout",
-          sourceSlug: "rtx-3060-vs-4060-vs-5060",
-          recommendedAngle: "Cross-reference architecture benchmarks into purchasing value frameworks",
-        },
-        {
-          sourceTitle: "Ultimate Gaming CPU Guide: Best Processors Ranked",
-          sourceSlug: "gaming-cpu-guide",
-          recommendedAngle: "Pass link equity to prevent CPU bottleneck misconceptions in graphics-heavy setups",
-        },
-      ];
-    } else {
-      internalLinkOpportunities = [
-        {
-          sourceTitle: `${topic} Architectural Foundations`,
-          sourceSlug: `${this.slugify(topic)}-foundations`,
-          recommendedAngle: `Foundational cross-link to primary ${topic} authority hub`,
-        },
-      ];
+        nextLogicalRecommendation: undefined,
+        internalLinkOpportunities: [],
+        duplicateWarnings: [],
+      };
     }
+
+    // Group real published articles by category into factual clusters
+    const byCategory = new Map<string, ArticleInventorySummary[]>();
+    for (const art of matchedArticles) {
+      const key = art.category || "General";
+      const list = byCategory.get(key) || [];
+      list.push(art);
+      byCategory.set(key, list);
+    }
+
+    const clusters: ContentCluster[] = [];
+    const subtopics = [];
+
+    for (const [catName, articles] of byCategory.entries()) {
+      clusters.push({
+        name: catName,
+        description: `Published articles categorized under ${catName} matching "${topic}"`,
+        existingArticles: articles.map((a) => a.title),
+        gapRecommendations: [],
+      });
+
+      subtopics.push({
+        name: catName,
+        articles: articles.map((a, idx) => ({
+          id: a.id,
+          title: a.title,
+          slug: a.slug,
+          role: (idx === 0 ? "pillar" : "supporting") as "pillar" | "supporting",
+          status: "published" as const,
+          recommendedNext: false,
+        })),
+        coverageScore: Math.min(100, articles.length * 25),
+      });
+    }
+
+    const hierarchicalClusters: HierarchicalCluster[] = [
+      {
+        pillarDomain: topic || "Content Inventory",
+        subtopics,
+      },
+    ];
+
+    const overallScore = Math.min(100, publishedCount * 20);
+    const topicCoverage: TopicCoverage = {
+      overallScore,
+      publishedCount,
+      draftCount,
+      gapCount: 0,
+      clusterHealth:
+        overallScore >= 70 ? "Thriving" : overallScore >= 40 ? "Growing" : "Nascent",
+    };
 
     return {
       existingCount: publishedCount,
-      summary:
-        publishedCount > 0
-          ? `OpenIdear has ${publishedCount} tracked article(s) covering aspects of "${topic}". Key gaps exist in advanced troubleshooting, frame generation, and bottleneck analysis.`
-          : `No existing coverage found for "${topic}". This represents a greenfield opportunity to establish first-mover topical authority.`,
+      summary: `Found ${publishedCount} published article(s) matching "${topic}" in OpenIdear's content inventory.`,
       coveredTopics,
-      recommendedGaps,
+      recommendedGaps: [],
       clusters,
       hierarchicalClusters,
       topicCoverage,
-      nextLogicalRecommendation,
+      nextLogicalRecommendation: undefined,
       internalLinkOpportunities,
       duplicateWarnings: [],
     };
@@ -504,15 +332,6 @@ export class ContentInventoryService {
       .replace(/[^a-z0-9\s]/g, " ")
       .split(/\s+/)
       .filter((w) => w.length > 2);
-  }
-
-  private slugify(text: string): string {
-    return (text || "")
-      .toLowerCase()
-      .trim()
-      .replace(/[^\w\s-]/g, "")
-      .replace(/[\s_-]+/g, "-")
-      .replace(/^-+|-+$/g, "");
   }
 }
 

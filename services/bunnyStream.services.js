@@ -251,8 +251,7 @@ class BunnyStreamService extends Service {
 
     const searchDirs = [
       process.env.LOCAL_VIDEO_DIR,
-      "/Users/mac/Documents/video/hieutvkh",
-      path.join(process.cwd(), "public/videos"),
+      path.resolve(__dirname, "../public/videos"),
     ].filter(Boolean);
 
     const normTarget = lessonTitle

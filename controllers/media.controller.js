@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller, ConsoleLogger } = require("../core");
 const { mediaService, bunnyStreamService } = require("../services");
 const asyncHandler = require("../utils/asyncHandler");
+const { formatSafeError } = require("../utils/sanitizeError");
 const multer = require("multer");
 const cloudinary = require("../utils/cloudinary");
 const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
@@ -101,7 +102,7 @@ class MediaController extends Controller {
                 image: newMedia,
             });
         } catch (error) {
-            console.error('Upload error:', error);
+            console.error(`Upload error: ${formatSafeError(error)}`);
             res.status(500).json({
                 error: "Upload failed",
                 details: error.message

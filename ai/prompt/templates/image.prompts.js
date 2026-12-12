@@ -1,4 +1,7 @@
 /**
+ * @deprecated Legacy scaffold — superseded by `src/ai/prompts/image.v1.md` / `publisher-image.v1.md` and `PromptRegistry`.
+ * Kept only for backward path reference; contains no runtime exports.
+ *
  * ai/prompt/templates/image.prompts.js
  *
  * Responsibility:

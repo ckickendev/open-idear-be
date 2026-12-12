@@ -1,7 +1,8 @@
 import type { ExecutionContext, ExecutionResult, ExecutionMiddleware, ExecutionStage } from "./types";
 import { aiRuntime } from "../runtime";
 import { providerRegistry } from "../provider";
-import { AIError } from "../provider/types";
+import { getModelFallbacks, resolveModel } from "../config/models";
+import { classifyAIError, executeWithRetryPolicy } from "./retryPolicy";
 
 /**
  * Pluggable pipeline runner orchestrating the Onion-style execution stage sequence.
@@ -83,97 +84,120 @@ export class ExecutionPipeline {
       }
     });
 
-    // Stage 2: Execute LLM runtime request using resolved policies (Retries + Fallbacks)
+    // Stage 2: Execute LLM runtime request under the single authoritative retry + failover policy
     this.useStage({
       name: "RuntimeExecutionStage",
       execute: async (context, next) => {
         const policy = context.policy;
-        const maxAttempts = policy.maxAttempts;
-        const initialDelayMs = policy.initialDelayMs;
-        const backoffMultiplier = policy.backoffMultiplier;
+        const primaryProviderId = providerRegistry.getDefault().id;
+        context.providerId = primaryProviderId;
 
-        let attempt = 0;
-        let lastError: Error | undefined;
-
-        // Runner wrapper for a single provider execution attempt
-        const executeAttempt = async (providerId: string): Promise<{ success: boolean; retryable: boolean }> => {
-          context.providerId = providerId;
+        const runSingleModelCall = async (modelToUse: string, signal?: AbortSignal) => {
           const runtimeOptions = {
-            model: context.model,
+            model: modelToUse,
             ...(context.temperature !== undefined && { temperature: context.temperature }),
             ...(context.maxOutputTokens !== undefined && { maxOutputTokens: context.maxOutputTokens }),
-            ...(context.signal !== undefined && { signal: context.signal }),
+            ...(signal !== undefined && { signal }),
             timeoutMs: policy.timeoutMs,
           };
 
-          try {
-            const result = await aiRuntime.executeRequest<any>(
-              context.messages,
-              context.responseFormat,
-              {
-                ...runtimeOptions,
-                ...(context.schema !== undefined && { schema: context.schema }),
-              }
-            );
-            context.parsedResponse = result.data;
-            context.rawResponse = result.text;
-            context.tokenUsage = result.usage;
-            context.error = undefined;
-            return { success: true, retryable: false };
-          } catch (err: any) {
-            lastError = err;
-            const isTimeout = context.signal?.aborted === false && err.message?.includes("timed out");
-            const isRetryable = err instanceof AIError ? err.retryable : (isTimeout || err.status === 429 || err.status >= 500);
-
-            if (attempt >= maxAttempts || !isRetryable) {
-              return { success: false, retryable: isRetryable };
+          return await aiRuntime.executeRequest<any>(
+            context.messages,
+            context.responseFormat,
+            {
+              ...runtimeOptions,
+              ...(context.schema !== undefined && { schema: context.schema }),
             }
-
-            const backoffMs = initialDelayMs * Math.pow(backoffMultiplier, attempt - 1);
-            await new Promise((resolve) => setTimeout(resolve, backoffMs));
-            return { success: false, retryable: true };
-          }
-        };
-
-        // Try request executions loop on the specified provider
-        const executeWithRetry = async (providerId: string): Promise<boolean> => {
-          attempt = 0;
-          while (attempt < maxAttempts) {
-            attempt++;
-            context.retryCount = attempt - 1;
-            const { success, retryable } = await executeAttempt(providerId);
-            if (success) return true;
-            if (!retryable) break; // Terminate immediately if error is not retryable
-          }
-          return false;
+          );
         };
 
         try {
-          const primaryProviderId = providerRegistry.getDefault().id;
-          let success = await executeWithRetry(primaryProviderId);
+          const primaryModel = resolveModel(context.model);
+          let result: { data: any; text: string; usage?: any };
 
-          // If primary failed, attempt fallback provider
-          if (!success) {
-            const fallbackId = providerRegistry.list().find((id) => id !== primaryProviderId);
-            if (fallbackId) {
+          try {
+            const retryResult = await executeWithRetryPolicy(
+              ({ signal }) => runSingleModelCall(primaryModel, signal),
+              {
+                maxAttempts: policy.maxAttempts,
+                initialDelayMs: policy.initialDelayMs,
+                backoffMultiplier: policy.backoffMultiplier,
+                attemptTimeoutMs: policy.timeoutMs,
+                maxTotalDurationMs: Math.max(policy.timeoutMs, policy.timeoutMs * policy.maxAttempts),
+                signal: context.signal,
+                concurrency: {
+                  userId: context.userId || context.user?.id,
+                  workload: "ai_text",
+                },
+                metadata: {
+                  executionId: context.id,
+                  featureId: context.featureId,
+                  provider: primaryProviderId,
+                  model: primaryModel,
+                  operation: context.promptName,
+                },
+              }
+            );
+            context.retryCount = retryResult.retryCount;
+            result = retryResult.value;
+          } catch (primaryErr: any) {
+            const classified = classifyAIError(primaryErr);
+            const fallbackModels = getModelFallbacks(primaryModel).filter((m) => m !== primaryModel);
+            const fallbackModel = fallbackModels[0];
+
+            // Bounded failover: at most 1 alternate model attempt, ONLY on failover-eligible errors
+            if (classified.failoverEligible && fallbackModel && !context.signal?.aborted) {
               console.warn(
-                `[RuntimeExecutionStage] Primary provider "${primaryProviderId}" failed. ` +
-                `Attempting fallback provider "${fallbackId}"...`
+                `[AIRetryPolicy] ${JSON.stringify({
+                  executionId: context.id,
+                  featureId: context.featureId,
+                  provider: primaryProviderId,
+                  failoverFrom: primaryModel,
+                  failoverTo: fallbackModel,
+                  reason: classified.reason,
+                  status: "failover",
+                })}`
               );
-              success = await executeWithRetry(fallbackId);
+              const failoverResult = await executeWithRetryPolicy(
+                ({ signal }) => runSingleModelCall(fallbackModel, signal),
+                {
+                  maxAttempts: 1,
+                  attemptTimeoutMs: policy.timeoutMs,
+                  maxTotalDurationMs: policy.timeoutMs,
+                  signal: context.signal,
+                  concurrency: {
+                    userId: context.userId || context.user?.id,
+                    workload: "ai_text",
+                  },
+                  metadata: {
+                    executionId: context.id,
+                    featureId: context.featureId,
+                    provider: primaryProviderId,
+                    model: fallbackModel,
+                    operation: `${context.promptName}:failover`,
+                  },
+                }
+              );
+              context.model = fallbackModel;
+              context.retryCount += 1;
+              context.metadata.failoverModel = fallbackModel;
+              context.metadata.failoverReason = classified.reason;
+              result = failoverResult.value;
+            } else {
+              throw primaryErr;
             }
           }
 
-          if (success) {
-            await next();
-          } else {
-            throw lastError || new Error("LLM execution failed on primary and fallback providers.");
-          }
+          context.parsedResponse = result.data;
+          context.rawResponse = result.text;
+          context.tokenUsage = result.usage;
+          context.error = undefined;
 
+          await next();
         } catch (err: any) {
           context.error = err;
 
-          // Attempt self-healing via error middlewares
+          // Attempt controlled self-healing via error middlewares (e.g. JsonSelfHealingMiddleware: max 1 repair)
           let healed = false;
           for (const middleware of this.middlewares) {
             if (middleware.onError) {

@@ -3,10 +3,11 @@ const { Service } = require("../core");
 const { ServerException, BadRequestException, NotFoundException } = require("../exceptions");
 const { Series, Post } = require("../models");
 const { default: slugify } = require("slugify");
+const { PUBLIC_AUTHOR_SELECT } = require("../utils/articleContract");
 
 class SeriesService extends Service {
     async getAll() {
-        const series = await Series.find({}).populate('user', 'username avatar');
+        const series = await Series.find({ del_flag: 0 }).populate('user', PUBLIC_AUTHOR_SELECT);
         return series;
     }
 
@@ -16,8 +17,8 @@ class SeriesService extends Service {
         }
         try {
             const series = await Series.find({ user: id, del_flag: 0 })
-                .populate('user', 'username name email avatar')
-                .populate('posts', 'title slug')
+                .populate('user', PUBLIC_AUTHOR_SELECT)
+                .populate({ path: 'posts', match: { published: true, del_flag: 0 }, select: 'title slug' })
                 .populate('image', 'url description');
 
             return series;
@@ -34,8 +35,8 @@ class SeriesService extends Service {
         }
         try {
             const series = await Series.find({ marked: userId, del_flag: 0 })
-                .populate('user', 'username name email avatar')
-                .populate('posts', 'title slug')
+                .populate('user', PUBLIC_AUTHOR_SELECT)
+                .populate({ path: 'posts', match: { published: true, del_flag: 0 }, select: 'title slug' })
                 .populate('image', 'url description');
             return series;
         } catch (error) {
@@ -60,10 +61,11 @@ class SeriesService extends Service {
                     $lte: now
                 }
             })
-                .populate('user', 'username name email avatar')
+                .populate('user', PUBLIC_AUTHOR_SELECT)
                 .populate({
                     path: 'posts',
                     match: {
+                        published: true,
                         del_flag: 0,
                         updatedAt: {
                             $gte: sevenDaysAgo,
@@ -94,7 +96,7 @@ class SeriesService extends Service {
                 result = await Series.find({ del_flag: 0 })
                     .sort({ updatedAt: -1 })
                     .limit(5)
-                    .populate('user', 'username name email avatar')
+                    .populate('user', PUBLIC_AUTHOR_SELECT)
                     .populate('image', 'url description')
                     .lean();
             }
@@ -113,9 +115,10 @@ class SeriesService extends Service {
         }
         try {
             const series = await Series.findOne({ slug: slug, del_flag: 0 })
-                .populate('user', 'username name email avatar')
+                .populate('user', PUBLIC_AUTHOR_SELECT)
                 .populate({
                     path: 'posts',
+                    match: { published: true, del_flag: 0 },
                     select: 'title slug image category',
                     populate: [
                         {
@@ -189,11 +192,12 @@ class SeriesService extends Service {
             const userId = currentSeries.user;
             const anotherSeries = await Series.find({
                 user: userId,
+                del_flag: 0,
                 _id: { $ne: currentSeries._id } // Exclude the current series
             })
                 .limit(10)
-                .populate('user', 'username name email avatar')
-                .populate('posts', 'title slug')
+                .populate('user', PUBLIC_AUTHOR_SELECT)
+                .populate({ path: 'posts', match: { published: true, del_flag: 0 }, select: 'title slug' })
                 .populate('image', 'url description');
             return anotherSeries;
         } catch (error) {

@@ -51,9 +51,14 @@ export class ConsoleAILogSink implements AILogSink {
 export class FileAILogSink implements AILogSink {
   readonly name = "file";
   private readonly filePath: string;
+  private readonly maxBytes: number;
 
-  constructor(filePath?: string) {
-    this.filePath = filePath || path.resolve(process.cwd(), "logs/ai.log");
+  constructor(filePath?: string, maxBytes: number = 10 * 1024 * 1024) {
+    const defaultDir = process.env.LOG_DIR
+      ? path.resolve(process.env.LOG_DIR)
+      : path.resolve(__dirname, "../../logs");
+    this.filePath = filePath || path.join(defaultDir, "ai.log");
+    this.maxBytes = maxBytes;
   }
 
   async log(entry: AILogEntry): Promise<void> {
@@ -61,11 +66,23 @@ export class FileAILogSink implements AILogSink {
       const dir = path.dirname(this.filePath);
       await fs.mkdir(dir, { recursive: true });
 
+      // Lightweight size-based single backup rotation to prevent unbounded disk/OOM growth
+      try {
+        const stat = await fs.stat(this.filePath);
+        if (stat.size >= this.maxBytes) {
+          await fs.rename(this.filePath, `${this.filePath}.1`);
+        }
+      } catch (statErr: any) {
+        if (statErr?.code !== "ENOENT") {
+          console.warn(`[FileAILogSink] Rotation check warning: ${statErr.message}`);
+        }
+      }
+
       const logLine = JSON.stringify(entry) + "\n";
       await fs.appendFile(this.filePath, logLine, "utf-8");
     } catch (err) {
       // Fail silently to prevent crashing the host process
-      console.error(`[FileAILogSink] Failed to write log line:`, err);
+      console.error(`[FileAILogSink] Failed to write log line:`, err instanceof Error ? err.message : String(err));
     }
   }
 }
@@ -126,29 +143,40 @@ export class TelemetryLogger {
   }
 
   /**
-   * Serializes an error into a flat, JSON-safe structure.
+   * Serializes an error into a flat, JSON-safe structure without leaking raw HTTP/Axios configs or query secrets.
    */
   private serializeError(error: unknown): LoggedError | undefined {
     if (!error) return undefined;
     const errObj = error as any;
+    const redact = (val: string) =>
+      val
+        .replace(/(mongodb(?:\+srv)?:\/\/)([^@\s/]+)@/gi, "$1[REDACTED]@")
+        .replace(/([?&](?:key|api_key|apikey|token|access_token|secret|password)=)[^&\s"']+/gi, "$1[REDACTED]")
+        .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
+        .replace(/((?:x-goog-api-key|AccessKey|Authorization)["']?\s*[:=]\s*["']?)[^"',\s}\]]+/gi, "$1[REDACTED]");
+
+    const message = redact(String(errObj.message || error || "Unknown error"));
+    const redactedStack =
+      typeof errObj.stack === "string" ? redact(errObj.stack) : undefined;
+
     return {
-      message: errObj.message || String(error),
-      code: errObj.code,
-      stack: errObj.stack,
-      raw: error,
+      message,
+      ...(errObj.code !== undefined ? { code: String(errObj.code) } : {}),
+      ...(redactedStack !== undefined ? { stack: redactedStack } : {}),
     };
   }
 
   /**
    * Forwards a log entry to all registered sinks concurrently.
-   * Failures in individual sinks are caught and logged to stderr.
+   * Failures in individual sinks are caught and logged to stderr without dumping raw objects.
    */
   private async forwardToSinks(entry: AILogEntry): Promise<void> {
     const promises = Array.from(this.sinks.values()).map(async (sink) => {
       try {
         await sink.log(entry);
       } catch (err) {
-        console.error(`[TelemetryLogger] Sink "${sink.name}" failed:`, err);
+        const safe = this.serializeError(err);
+        console.error(`[TelemetryLogger] Sink "${sink.name}" failed: ${safe?.message || "Unknown error"}`);
       }
     });
     await Promise.all(promises);
@@ -205,7 +233,8 @@ export class TelemetryLogger {
       await this.log(logPayload as TelemetryLogParams);
     } catch (err) {
       // Telemetry must never crash the caller
-      console.error("[TelemetryLogger] logRequest adapter error:", err);
+      const safe = this.serializeError(err);
+      console.error(`[TelemetryLogger] logRequest adapter error: ${safe?.message || "Unknown error"}`);
     }
   }
 }

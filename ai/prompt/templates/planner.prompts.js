@@ -1,4 +1,7 @@
 /**
+ * @deprecated Legacy scaffold — superseded by `src/ai/prompts/planner.v1.md` and `PromptRegistry`.
+ * Kept only for backward path reference; contains no runtime exports.
+ *
  * ai/prompt/templates/planner.prompts.js
  *
  * Responsibility:

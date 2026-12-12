@@ -3,6 +3,7 @@ import { calculateCost, aiLogger } from "../telemetry";
 import { aiRuntime } from "../runtime";
 import { AIError } from "../provider/types";
 import { proactiveRateLimiter } from "./rateLimiter";
+import { aiConcurrencyLimiter } from "./concurrencyLimiter";
 
 // =============================================================================
 //  METRICS & COST MIDDLEWARE
@@ -194,13 +195,21 @@ export class JsonSelfHealingMiddleware implements ExecutionMiddleware {
         scope: context.scope,
       };
 
-      const healResult = await aiRuntime.executeRequest<any>(
-        repairMessages,
-        context.responseFormat,
+      const healResult = await aiConcurrencyLimiter.runWithPermit(
         {
-          ...runtimeOptions,
-          schema: context.schema,
-        }
+          userId: context.userId || context.user?.id,
+          workload: "ai_text",
+          signal: context.signal,
+        },
+        () =>
+          aiRuntime.executeRequest<any>(
+            repairMessages,
+            context.responseFormat,
+            {
+              ...runtimeOptions,
+              schema: context.schema,
+            }
+          )
       );
 
       context.parsedResponse = healResult.data;
@@ -219,57 +228,16 @@ export class JsonSelfHealingMiddleware implements ExecutionMiddleware {
 }
 
 // =============================================================================
-//  HIGH-LEVEL SEMANTIC RETRY MIDDLEWARE
+//  DEPRECATED RETRY MIDDLEWARE (NO-OP PASS-THROUGH)
+//  Retry governance is owned centrally by ai/execution/retryPolicy.ts in
+//  ExecutionPipeline. Kept as a no-op export for backward compatibility only.
 // =============================================================================
 
 export class RetryMiddleware implements ExecutionMiddleware {
   readonly name = "Retry";
 
-  async onError(context: ExecutionContext, error: Error): Promise<boolean> {
-    const isRateLimit = error.message.includes("429") || error.message.toLowerCase().includes("rate limit");
-    const currentAttempt = context.metadata.retryAttempts || 0;
-
-    if (!isRateLimit || currentAttempt >= 2) {
-      return false;
-    }
-
-    context.metadata.retryAttempts = currentAttempt + 1;
-    context.retryCount++;
-
-    const delayMs = 2000 * Math.pow(2, currentAttempt);
-    console.warn(`[RetryMiddleware] Rate limit met. Waiting ${delayMs}ms before retrying...`);
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-
-    try {
-      const runtimeOptions = {
-        model: context.model,
-        ...(context.temperature !== undefined && { temperature: context.temperature }),
-        ...(context.maxOutputTokens !== undefined && { maxOutputTokens: context.maxOutputTokens }),
-        ...(context.signal !== undefined && { signal: context.signal }),
-        ...(context.policy.timeoutMs !== undefined && { timeoutMs: context.policy.timeoutMs }),
-        scope: context.scope,
-      };
-
-      const result = await aiRuntime.executeRequest<any>(
-        context.messages,
-        context.responseFormat,
-        {
-          ...runtimeOptions,
-          ...(context.schema !== undefined && { schema: context.schema }),
-        }
-      );
-
-      context.parsedResponse = result.data;
-      context.rawResponse = result.text;
-      context.tokenUsage = result.usage;
-      context.error = undefined;
-
-      console.log(`[RetryMiddleware] Rate-limit retry succeeded.`);
-      return true;
-    } catch (retryErr: any) {
-      context.error = retryErr;
-      return false;
-    }
+  async onError(_context: ExecutionContext, _error: Error): Promise<boolean> {
+    return false;
   }
 }
 

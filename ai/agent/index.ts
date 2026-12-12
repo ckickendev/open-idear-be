@@ -10,7 +10,9 @@ export { BaseAgent } from "./base.agent";
 export { type AgentOptions, type AgentResult } from "./types";
 export { PlannerAgent, type PlannerInput } from "./planner.agent";
 export { PlannerSchema, type PlannerOutline } from "./planner.schema";
-export { WriterAgent, type WriterInput } from "./writer.agent";
+export { OutlineAgent, outlineAgent } from "./outline.agent";
+export { ResearchAgent, researchAgent, ResearchInputSchema, type ResearchInput } from "./research.agent";
+export { WriterAgent, normalizeWriterExecutionInput, type WriterInput, type ExtendedWriterOutput } from "./writer.agent";
 export { WriterSchema, type WriterOutput, ImageSuggestionSchema, type ImageSuggestion, VisualTypeEnum, type VisualType, VisualSuggestionSchema, type VisualSuggestion } from "./writer.schema";
 export { DiagramAgent, diagramAgent, type DiagramType, type DiagramRequest, type DiagramResult } from "./diagram.agent";
 export { EditorCopilot, editorCopilot, copilotActionRegistry, type CopilotAction } from "./copilot.agent";
@@ -26,3 +28,4 @@ export { InternalLinkSchema, type InternalLinkOutput } from "./internalLink.sche
 export { TranslatorAgent, type TranslatorInput } from "./translator.agent";
 export { TranslatorSchema, type TranslatorOutput } from "./translator.schema";
 export * from "./copilot.schema";
+export * from "./canonical";

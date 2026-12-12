@@ -46,22 +46,39 @@ export class InternalLinkAgent extends BaseAgent<InternalLinkInput, InternalLink
       };
     }
 
-    // 1. Search MongoDB for related published posts (excluding self)
-    const query: Record<string, any> = { published: true };
+    // 1. Search MongoDB for related published, non-deleted posts (excluding self)
+    const query: Record<string, any> = { published: true, del_flag: 0 };
     if (currentPostId) {
       query._id = { $ne: currentPostId };
     }
 
     const candidateDocs = await Post.find(query)
-      .select("title slug description tags")
+      .select("_id title slug description tags published del_flag")
+      .populate("tags", "name slug")
+      .sort({ createdAt: -1 })
       .limit(30)
       .lean();
 
-    const candidatePosts = (candidateDocs || []).map((doc: any) => ({
+    const safeDocs = (candidateDocs || []).filter((doc: any) => {
+      if (doc.published !== true) return false;
+      if (doc.del_flag !== undefined && doc.del_flag !== 0) return false;
+      if (currentPostId && doc._id && String(doc._id) === String(currentPostId)) {
+        return false;
+      }
+      return true;
+    });
+
+    const candidatePosts = safeDocs.map((doc: any) => ({
       title: doc.title,
       slug: doc.slug,
       description: doc.description || "",
-      tags: doc.tags || [],
+      tags: Array.isArray(doc.tags)
+        ? doc.tags
+            .map((t: any) =>
+              typeof t === "string" ? t : t?.name || t?.slug || ""
+            )
+            .filter(Boolean)
+        : [],
       url: `/post/${doc.slug}`,
     }));
 

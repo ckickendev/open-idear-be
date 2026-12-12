@@ -1,21 +1,64 @@
+const path = require("path");
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const { ConsoleLogger } = require("../core");
+const { redactSensitiveText } = require("../utils/sanitizeError");
 const { default: mongoose } = require("mongoose");
-require("dotenv").config();
+require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 
 class AppServer {
+  static isFatalMongoConfigError(err) {
+    if (!err) return false;
+    const name = String(err.name || "");
+    const codeName = String(err.codeName || "");
+    const code = err.code;
+    const msg = String(err.message || "");
+    if (name === "MongoParseError" || name === "MongoInvalidArgumentError") {
+      return true;
+    }
+    if (
+      code === 18 ||
+      code === 8000 ||
+      codeName === "AuthenticationFailed" ||
+      codeName === "AtlasError" ||
+      /authentication failed|bad auth|auth failed|invalid scheme|uri must/i.test(msg)
+    ) {
+      return true;
+    }
+    return false;
+  }
   _app = express();
   _port = 5001;
+  _server = null;
+  _isShuttingDown = false;
+  _shutdownPromise = null;
+  _shutdownHooks = [];
+  _dbReconnectTimer = null;
+  _dbListenersRegistered = false;
 
-  constructor(controllers = []) {
+  constructor(controllers = [], instanceConfig = null) {
+    this._instanceConfig = instanceConfig;
+    this._app.locals.isShuttingDown = false;
+    this._app.locals.instanceRole = instanceConfig?.role || process.env.INSTANCE_ROLE || "standalone";
+    this._app.locals.workersEnabled =
+      typeof instanceConfig?.enableBackgroundWorkers === "boolean"
+        ? instanceConfig.enableBackgroundWorkers
+        : process.env.ENABLE_BACKGROUND_WORKERS !== "false";
     this.loadDatabase();
     this.initMiddleWares();
     this.loadControllers(controllers);
     this.initErrorHandling();
   }
+
+  registerShutdownHook = (hookFn) => {
+    if (typeof hookFn === "function") {
+      this._shutdownHooks.push(hookFn);
+    }
+  };
+
+  isShuttingDown = () => this._isShuttingDown;
 
   // CORS
   loadCorsOption = () => {
@@ -25,6 +68,20 @@ class AppServer {
     // comma-separated list in .env, e.g.:
     // CORS_ALLOW_ORIGINS=https://openidear.vercel.app,https://www.openidear.vercel.app,http://localhost:3000
     const allowed = cfg.split(",").map(s => s.trim()).filter(Boolean);
+
+    if (process.env.NODE_ENV === "production") {
+      const insecureOrigins = allowed.filter(
+        (o) =>
+          o === "*" ||
+          o.startsWith("http://") ||
+          /\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(o)
+      );
+      if (insecureOrigins.length > 0) {
+        ConsoleLogger.warn(
+          `CORS_ALLOW_ORIGINS contains non-HTTPS or localhost origins in production: ${insecureOrigins.join(", ")}`
+        );
+      }
+    }
 
     return {
       origin(origin, cb) {
@@ -117,89 +174,239 @@ class AppServer {
     // Global error handler
 
     this._app.use((err, req, res, next) => {
-      ConsoleLogger.error(`Error: ${err.message}`);
-      const status = err.status || 500;
+      const safeMessage = redactSensitiveText(err?.message || "Internal Server Error");
+      ConsoleLogger.error(`Error: ${safeMessage}`);
+      const status =
+        typeof err?.status === "number" && err.status >= 400 && err.status < 600
+          ? err.status
+          : 500;
+      const isProduction = process.env.NODE_ENV === "production";
+      const clientMessage =
+        status >= 500 && isProduction ? "Internal Server Error" : safeMessage;
+      if (typeof err?.retryAfterSeconds === "number" && err.retryAfterSeconds > 0) {
+        res.setHeader("Retry-After", String(err.retryAfterSeconds));
+      }
       res.status(status).json({
-        error: err.message || "Internal Server Error",
-        status
+        error: clientMessage,
+        status,
+        ...(err?.code ? { code: err.code } : {}),
+        ...(typeof err?.retryAfterSeconds === "number" ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
       });
     });
   }
 
   loadDatabase = () => {
     const mongoUrl = process.env.MONGO_URL;
-    mongoose.connect(mongoUrl, {
-      autoCreate: true,
-      autoIndex: true,
-      serverSelectionTimeoutMS: 10000,
-      socketTimeoutMS: 45000,
-      family: 4, // Prefer IPv4 to avoid macOS DNS getaddrinfo ENOTFOUND IPv6 timeout issues
-      maxPoolSize: 10,
-    });
+    const isDev = process.env.NODE_ENV !== "production";
+
     mongoose.set("strictQuery", true);
 
-    mongoose.connection.on("connected", () => {
-      ConsoleLogger.success("MongoDB connected successfully");
-    });
+    if (!this._dbListenersRegistered) {
+      this._dbListenersRegistered = true;
 
-    mongoose.connection.on("error", (err) => {
-      ConsoleLogger.error(`MongoDB connection error: ${err.message}`);
-    });
+      mongoose.connection.on("connected", () => {
+        if (this._dbReconnectTimer) {
+          clearTimeout(this._dbReconnectTimer);
+          this._dbReconnectTimer = null;
+        }
+        ConsoleLogger.success("MongoDB connected successfully");
+      });
 
-    mongoose.connection.on("disconnected", () => {
-      ConsoleLogger.warn("MongoDB disconnected");
-    });
+      mongoose.connection.on("error", (err) => {
+        ConsoleLogger.error(`MongoDB connection error: ${redactSensitiveText(err.message)}`);
+      });
+
+      mongoose.connection.on("disconnected", () => {
+        if (!this._isShuttingDown) {
+          ConsoleLogger.warn("MongoDB disconnected");
+        }
+      });
+    }
+
+    const connectWithRetry = () => {
+      if (this._isShuttingDown || !mongoUrl) return;
+      if (mongoose.connection.readyState === 1 || mongoose.connection.readyState === 2) {
+        return;
+      }
+
+      mongoose
+        .connect(mongoUrl, {
+          autoCreate: isDev,
+          autoIndex: isDev,
+          serverSelectionTimeoutMS: 10000,
+          socketTimeoutMS: 45000,
+          family: 4, // Prefer IPv4 to avoid DNS getaddrinfo ENOTFOUND IPv6 timeout issues
+          maxPoolSize: 10,
+        })
+        .catch((err) => {
+          if (this._isShuttingDown) return;
+          const safeMsg = redactSensitiveText(err.message || String(err));
+
+          if (AppServer.isFatalMongoConfigError(err)) {
+            ConsoleLogger.error(
+              `[FATAL] Non-transient MongoDB configuration/authentication error (${safeMsg}). Exiting.`
+            );
+            process.exit(1);
+            return;
+          }
+
+          ConsoleLogger.error(
+            `MongoDB initial connection failed (${safeMsg}). Retrying in 5s...`
+          );
+          if (this._dbReconnectTimer) clearTimeout(this._dbReconnectTimer);
+          this._dbReconnectTimer = setTimeout(connectWithRetry, 5000);
+          if (this._dbReconnectTimer.unref) this._dbReconnectTimer.unref();
+        });
+    };
+
+    connectWithRetry();
+  };
+
+  shutdown = (signal = "SIGTERM", exitCode = 0) => {
+    if (this._isShuttingDown) {
+      return this._shutdownPromise;
+    }
+    this._isShuttingDown = true;
+    this._app.locals.isShuttingDown = true;
+
+    if (this._dbReconnectTimer) {
+      clearTimeout(this._dbReconnectTimer);
+      this._dbReconnectTimer = null;
+    }
+
+    ConsoleLogger.info(`Received ${signal}. Shutting down gracefully...`);
+
+    // Budget: parallel 12s drain (workers + HTTP) + ~2s DB close < 20s forceTimeout < 25s WinSW stopTimeout
+    const drainTimeoutMs = 12000;
+    const forceTimeoutMs = 20000;
+    const forceTimer = setTimeout(() => {
+      ConsoleLogger.error(
+        `Graceful shutdown timed out after ${forceTimeoutMs}ms. Forcing exit.`
+      );
+      if (this._server && typeof this._server.closeAllConnections === "function") {
+        this._server.closeAllConnections();
+      }
+      process.exit(1);
+    }, forceTimeoutMs);
+    if (forceTimer.unref) forceTimer.unref();
+
+    this._shutdownPromise = (async () => {
+      // 1. Stop background workers AND drain HTTP server concurrently within drainTimeoutMs
+      const workerStopPromise =
+        this._shutdownHooks.length > 0
+          ? Promise.allSettled(
+              this._shutdownHooks.map((hook) => Promise.resolve().then(() => hook(drainTimeoutMs)))
+            )
+          : Promise.resolve();
+
+      const httpDrainPromise =
+        this._server && this._server.listening
+          ? new Promise((resolve) => {
+              let drainTimer = setTimeout(() => {
+                ConsoleLogger.warn(
+                  `HTTP request drain reached ${drainTimeoutMs}ms limit; closing remaining active connections.`
+                );
+                if (typeof this._server.closeAllConnections === "function") {
+                  this._server.closeAllConnections();
+                }
+                resolve();
+              }, drainTimeoutMs);
+              if (drainTimer.unref) drainTimer.unref();
+
+              this._server.close((err) => {
+                clearTimeout(drainTimer);
+                if (err) {
+                  ConsoleLogger.error(`HTTP server close error: ${err.message}`);
+                } else {
+                  ConsoleLogger.info("HTTP server closed.");
+                }
+                resolve();
+              });
+              if (typeof this._server.closeIdleConnections === "function") {
+                this._server.closeIdleConnections();
+              }
+            })
+          : Promise.resolve();
+
+      await Promise.allSettled([workerStopPromise, httpDrainPromise]);
+
+      // 2. Close MongoDB connection cleanly after all workers & HTTP handlers have settled
+      try {
+        if (mongoose.connection.readyState !== 0) {
+          await mongoose.connection.close(false);
+          ConsoleLogger.info("MongoDB connection closed.");
+        }
+      } catch (dbErr) {
+        ConsoleLogger.error(`Error closing MongoDB connection: ${redactSensitiveText(dbErr.message)}`);
+      } finally {
+        clearTimeout(forceTimer);
+      }
+
+      process.exit(exitCode);
+    })();
+
+    return this._shutdownPromise;
   };
 
   startListening() {
     const PORT = process.env.PORT || this._port;
-    const { execSync } = require("child_process");
+    const isProd = process.env.NODE_ENV === "production";
+    const isRenderManaged = String(process.env.RENDER || "").toLowerCase() === "true";
+    const HOST = process.env.HOST
+      ? process.env.HOST.trim()
+      : isProd
+        ? isRenderManaged
+          ? "0.0.0.0"
+          : "127.0.0.1"
+        : undefined;
 
-    const server = this._app.listen(PORT, () => {
-      ConsoleLogger.info(`Server start on ${PORT}!`);
-    });
+    const onListening = () => {
+      ConsoleLogger.info(`Server start on ${HOST ? `${HOST}:${PORT}` : PORT}!`);
+    };
+
+    const server = HOST
+      ? this._app.listen(PORT, HOST, onListening)
+      : this._app.listen(PORT, onListening);
+
+    this._server = server;
 
     server.on("error", (err) => {
       if (err.code === "EADDRINUSE") {
-        ConsoleLogger.warn(`Port ${PORT} is in use (EADDRINUSE). Clearing stale process...`);
-        try {
-          execSync(`lsof -ti:${PORT} | xargs kill -9 2>/dev/null || true`);
-          ConsoleLogger.info(`Port ${PORT} cleared. Retrying...`);
-          setTimeout(() => {
-            this._app.listen(PORT, () => {
-              ConsoleLogger.info(`Server start on ${PORT}!`);
-            });
-          }, 1000);
-        } catch (e) {
-          ConsoleLogger.error(`Failed to auto-clear port ${PORT}: ${e.message}`);
-          process.exit(1);
-        }
+        ConsoleLogger.error(
+          `Port ${PORT} is already in use (EADDRINUSE). Exiting for supervisor recovery.`
+        );
       } else {
-        ConsoleLogger.error(`Server listen error: ${err.message}`);
+        ConsoleLogger.error(`Server listen error (${err.code || "UNKNOWN"}): ${err.message}`);
       }
+      process.exit(1);
     });
 
-    // Graceful shutdown
-    const shutdown = () => {
-      ConsoleLogger.info("Shutting down gracefully...");
-      server.close(() => {
-        ConsoleLogger.info("HTTP server closed.");
-        mongoose.connection.close(false).then(() => {
-          ConsoleLogger.info("MongoDB connection closed.");
-          process.exit(0);
-        });
-      });
-    };
+    process.on("SIGTERM", () => this.shutdown("SIGTERM", 0));
+    process.on("SIGINT", () => this.shutdown("SIGINT", 0));
+    process.on("SIGBREAK", () => this.shutdown("SIGBREAK", 0));
 
-    process.on("SIGTERM", shutdown);
-    process.on("SIGINT", shutdown);
-
-    // Nodemon restart handling
-    process.once("SIGUSR2", () => {
-      server.close(() => {
-        process.kill(process.pid, "SIGUSR2");
+    // Nodemon restart handling (POSIX development only)
+    if (process.platform !== "win32") {
+      process.once("SIGUSR2", async () => {
+        if (this._shutdownHooks.length > 0) {
+          await Promise.allSettled(
+            this._shutdownHooks.map((hook) => Promise.resolve().then(() => hook(5000)))
+          );
+        }
+        if (this._server && this._server.listening) {
+          this._server.close(() => {
+            process.kill(process.pid, "SIGUSR2");
+          });
+          if (typeof this._server.closeIdleConnections === "function") {
+            this._server.closeIdleConnections();
+          }
+        } else {
+          process.kill(process.pid, "SIGUSR2");
+        }
       });
-    });
+    }
+
+    return server;
   }
 }
 

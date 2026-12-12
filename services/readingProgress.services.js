@@ -29,19 +29,37 @@ class ReadingProgressService {
   async resolveArticle(articleIdOrSlug) {
     if (!articleIdOrSlug) return null;
 
-    if (mongoose.Types.ObjectId.isValid(articleIdOrSlug)) {
-      const post = await Post.findById(articleIdOrSlug);
+    if (
+      mongoose.Types.ObjectId.isValid(articleIdOrSlug) &&
+      /^[0-9a-fA-F]{24}$/.test(String(articleIdOrSlug).trim())
+    ) {
+      const post = await Post.findOne({
+        _id: String(articleIdOrSlug).trim(),
+        published: true,
+        del_flag: 0,
+      });
       if (post) return post;
     }
 
     const cleanSlug = String(articleIdOrSlug).toLowerCase().trim();
-    let post = await Post.findOne({ slug: cleanSlug });
-    if (!post) {
-      const translation = await PostTranslation.findOne({ slug: cleanSlug });
-      if (translation && translation.postId) {
-        post = await Post.findById(translation.postId);
-      }
+    const translation = await PostTranslation.findOne({
+      slug: cleanSlug,
+      published: true,
+    });
+    if (translation && translation.postId) {
+      const post = await Post.findOne({
+        _id: translation.postId,
+        published: true,
+        del_flag: 0,
+      });
+      if (post) return post;
     }
+
+    const post = await Post.findOne({
+      slug: cleanSlug,
+      published: true,
+      del_flag: 0,
+    });
     return post;
   }
 
@@ -83,7 +101,9 @@ class ReadingProgressService {
       .limit(safeLimit * 3)
       .populate({
         path: "articleId",
-        select: "title slug description image author category aiContext content text defaultLocale createdAt updatedAt",
+        match: { published: true, del_flag: 0 },
+        select:
+          "title slug description image author category readtime content text published del_flag defaultLocale createdAt updatedAt",
         populate: [
           { path: "image", select: "url thumbnail alt" },
           { path: "category", select: "name slug" },
@@ -92,7 +112,13 @@ class ReadingProgressService {
       })
       .lean();
 
-    const validRecords = records.filter((rec) => rec.articleId && rec.articleId.title);
+    const validRecords = records.filter(
+      (rec) =>
+        rec.articleId &&
+        rec.articleId.title &&
+        rec.articleId.published === true &&
+        (rec.articleId.del_flag === 0 || rec.articleId.del_flag === undefined)
+    );
     const articleIds = validRecords.map((rec) => rec.articleId._id).filter(Boolean);
 
     // Fetch translations for the requested locale

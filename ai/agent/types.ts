@@ -10,6 +10,7 @@
 
 import type { AIContext } from "../context";
 import type { TokenUsage } from "../provider/types";
+import type { BrandVoiceProfile } from "../brand-voice";
 
 /**
  * Options configuration for a single Agent run execution.
@@ -19,10 +20,28 @@ export interface AgentOptions {
   readonly promptVersionOverride?: string;
   /** Override default model alias (e.g. "quality" instead of "fast") */
   readonly modelOverride?: string;
+  /** Override default temperature */
+  readonly temperatureOverride?: number;
+  /** Override default max output tokens */
+  readonly maxTokensOverride?: number;
   /** Context parameters (Language, Audience, Tone, etc.) */
   readonly context?: Partial<AIContext>;
   /** Optional AbortSignal for cooperative cancellation */
   readonly signal?: AbortSignal;
+  /** Verified authenticated userId for rate/concurrency/ownership checks */
+  readonly userId?: string;
+  /** Explicitly selected inline BrandVoice profile (never auto-defaulted) */
+  readonly brandVoice?: Partial<BrandVoiceProfile>;
+  /** Explicitly selected saved BrandVoice profile ID (verified for ownership) */
+  readonly brandVoiceId?: string;
+  /** Registered AI feature identifier for telemetry and policy resolution */
+  readonly featureId?: string;
+  /** Per-invocation correlation ID */
+  readonly requestId?: string;
+  /** Target article/post ID when operating on an existing draft */
+  readonly articleId?: string;
+  /** Optional workflow correlation ID */
+  readonly workflowId?: string;
 }
 
 /**
@@ -38,4 +57,8 @@ export interface AgentResult<T = any> {
   readonly executionTimeMs: number;
   /** Estimated cost of the request in USD */
   readonly estimatedCost: number;
+  /** Prompt metadata for observability */
+  readonly promptName?: string;
+  readonly promptVersion?: string;
+  readonly requestId?: string;
 }

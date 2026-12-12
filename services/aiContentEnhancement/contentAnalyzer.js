@@ -1,4 +1,5 @@
 const { providerRegistry } = require("../../ai");
+const { executeProviderWithPolicy } = require("../../ai/execution/retryPolicy");
 
 class ContentAnalyzer {
   /**
@@ -121,13 +122,31 @@ class ContentAnalyzer {
   /**
    * Calls AI provider to extract topic & themes.
    */
-  async _extractContext(sampleText) {
+  async _extractContext(sampleText, options = {}) {
     const provider = providerRegistry.getDefault();
     const prompt = `Analyze this article excerpt and output valid JSON with two fields: "topic" (string summary of main topic) and "keyThemes" (array of up to 4 strings). Do NOT include markdown code blocks or text outside JSON.\n\nExcerpt:\n${sampleText}`;
 
-    const response = await provider.generate([{ role: "user", content: prompt }], {
-      temperature: 0.1,
-    });
+    const response = await executeProviderWithPolicy(
+      ({ signal }) =>
+        provider.generate([{ role: "user", content: prompt }], {
+          temperature: 0.1,
+          signal,
+        }),
+      {
+        maxAttempts: 2,
+        attemptTimeoutMs: 30000,
+        maxTotalDurationMs: 45000,
+        userId: options.userId ? String(options.userId) : undefined,
+        workload: "ai_text",
+        signal: options.signal,
+        metadata: {
+          featureId: "content_enhancement",
+          provider: provider.id,
+          model: "default",
+          operation: "contentAnalyzer.extractContext",
+        },
+      }
+    );
 
     const cleaned = response.text.replace(/```json/g, "").replace(/```/g, "").trim();
     return JSON.parse(cleaned);

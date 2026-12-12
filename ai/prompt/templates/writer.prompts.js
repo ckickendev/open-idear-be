@@ -1,4 +1,7 @@
 /**
+ * @deprecated Legacy scaffold — superseded by `src/ai/prompts/writer.v1.md` / `writer.v2.md` and `PromptRegistry`.
+ * Kept only for backward path reference; contains no runtime exports.
+ *
  * ai/prompt/templates/writer.prompts.js
  *
  * Responsibility:

@@ -15,11 +15,54 @@
 //    making the builder instance reusable across different requests.
 // =============================================================================
 
+import { PromptVariableError, serializePromptVariable } from "./contracts";
+
 export interface BuiltPrompt {
   /** Assembled system instructions (Role + Goal + Context + Constraints + Output) */
   readonly system: string;
   /** Assembled user prompt with interpolated variables */
   readonly user: string;
+}
+
+export interface PromptBuilderOptions {
+  /** Throw PromptVariableError on missing/null/undefined template variables (default: true) */
+  readonly strict?: boolean;
+  /** Default string values for explicitly optional template variables */
+  readonly optionalDefaults?: Record<string, string>;
+  /** Validate against unbalanced braces / malformed placeholders (default: true) */
+  readonly validateTemplate?: boolean;
+  /** Reject double-brace {{var}} directives (default: false unless strict template check enabled) */
+  readonly rejectDoubleBraces?: boolean;
+}
+
+const VALID_PLACEHOLDER_PATTERN = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g;
+const MALFORMED_DOUBLE_BRACE_PATTERN = /\{\{[^{}]*\}\}/;
+const EMPTY_BRACE_PATTERN = /\{\s*\}/;
+
+function hasUnbalancedBraces(template: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < template.length; i++) {
+    const ch = template[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth < 0) return true;
+    }
+  }
+  return depth !== 0;
+}
+
+/**
+ * Neutralizes directive-injection sequences when a variable is interpolated directly
+ * into system instructions (while keeping user-section Markdown/HTML completely intact).
+ */
+function sanitizeSystemVariableValue(raw: string): string {
+  return raw
+    .replace(/\r\n/g, "\n")
+    .replace(/(?:^|\n)\s*#\s*(ROLE|GOAL|CONTEXT|CONSTRAINTS|OUTPUT FORMAT|SYSTEM)\b[^\n]*/gi, " [redacted-heading]")
+    .replace(/<\/?\s*(system|assistant|developer|brand_voice_style)\b[^>]*>/gi, "")
+    .replace(/\n+/g, " ")
+    .trim();
 }
 
 export class PromptBuilder {
@@ -53,8 +96,8 @@ export class PromptBuilder {
    */
   context(context: string | string[]): this {
     if (Array.isArray(context)) {
-      this._contexts.push(...context.map(c => c.trim()));
-    } else {
+      this._contexts.push(...context.map(c => c.trim()).filter(Boolean));
+    } else if (context && context.trim()) {
       this._contexts.push(context.trim());
     }
     return this;
@@ -65,8 +108,8 @@ export class PromptBuilder {
    */
   constraint(constraint: string | string[]): this {
     if (Array.isArray(constraint)) {
-      this._constraints.push(...constraint.map(c => c.trim()));
-    } else {
+      this._constraints.push(...constraint.map(c => c.trim()).filter(Boolean));
+    } else if (constraint && constraint.trim()) {
       this._constraints.push(constraint.trim());
     }
     return this;
@@ -92,11 +135,18 @@ export class PromptBuilder {
 
   /**
    * Assemble the final prompt.
-   * Interpolates variables in system sections (if any) and the user input template.
+   * Performs single-pass interpolation across system and user sections, detects missing
+   * variables in strict mode, prevents recursive template injection, and preserves
+   * legitimate Markdown and HTML inside user content.
    *
    * @param variables Key-value map of template variables to interpolate.
+   * @param options   Strictness and optional defaults configuration.
    */
-  build(variables: Record<string, any> = {}): BuiltPrompt {
+  build(variables: Record<string, any> = {}, options: PromptBuilderOptions = {}): BuiltPrompt {
+    const strict = options.strict !== false;
+    const validateTemplate = options.validateTemplate !== false;
+    const optionalDefaults = options.optionalDefaults || {};
+
     const systemSections: string[] = [];
 
     if (this._role) {
@@ -125,27 +175,94 @@ export class PromptBuilder {
       systemSections.push(`# OUTPUT FORMAT\n${this._outputFormat}`);
     }
 
-    // Assemble and interpolate the system prompt
     const systemRaw = systemSections.join("\n\n");
-    const system = this._interpolate(systemRaw, variables);
-
-    // Assemble and interpolate the user prompt
     const userRaw = this._userInputTemplate || "";
-    const user = this._interpolate(userRaw, variables);
+
+    if (validateTemplate) {
+      if (hasUnbalancedBraces(systemRaw) || hasUnbalancedBraces(userRaw)) {
+        throw new PromptVariableError(
+          "Malformed template syntax: unbalanced curly braces detected.",
+          [],
+          ["template"]
+        );
+      }
+      if (EMPTY_BRACE_PATTERN.test(systemRaw) || EMPTY_BRACE_PATTERN.test(userRaw)) {
+        throw new PromptVariableError(
+          "Malformed template syntax: empty {} placeholder is not allowed.",
+          [],
+          ["template"]
+        );
+      }
+      if (
+        options.rejectDoubleBraces &&
+        (MALFORMED_DOUBLE_BRACE_PATTERN.test(systemRaw) || MALFORMED_DOUBLE_BRACE_PATTERN.test(userRaw))
+      ) {
+        throw new PromptVariableError(
+          "Malformed template syntax: double-brace placeholders {{var}} are not supported.",
+          [],
+          ["template"]
+        );
+      }
+    }
+
+    // Single-pass interpolation on system (neutralizing system-section heading injections in variables)
+    const system = this._interpolate(systemRaw, variables, {
+      strict,
+      optionalDefaults,
+      sanitizeForSystem: true,
+    });
+
+    // Single-pass interpolation on user (preserves valid Markdown, HTML, and user text intact)
+    const user = this._interpolate(userRaw, variables, {
+      strict,
+      optionalDefaults,
+      sanitizeForSystem: false,
+    });
 
     return { system, user };
   }
 
   /**
-   * Helper to replace {variableName} with matching value from variables.
+   * Single-pass interpolation replacing {variableName} with validated serialized value.
+   * Never re-evaluates substituted text (prevents template injection).
    */
-  private _interpolate(template: string, variables: Record<string, any>): string {
-    return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => {
-      if (variables[key] !== undefined) {
-        const val = variables[key];
-        return typeof val === "object" ? JSON.stringify(val, null, 2) : String(val);
+  private _interpolate(
+    template: string,
+    variables: Record<string, any>,
+    opts: {
+      strict: boolean;
+      optionalDefaults: Record<string, string>;
+      sanitizeForSystem: boolean;
+    }
+  ): string {
+    const missing: string[] = [];
+    const rendered = template.replace(VALID_PLACEHOLDER_PATTERN, (match, key) => {
+      const hasExplicit = variables[key] !== undefined && variables[key] !== null;
+      let resolvedStr: string;
+
+      if (hasExplicit) {
+        resolvedStr = serializePromptVariable(key, variables[key]);
+      } else if (key in opts.optionalDefaults) {
+        resolvedStr = opts.optionalDefaults[key];
+      } else if (opts.strict) {
+        missing.push(key);
+        return match;
+      } else {
+        return match;
       }
-      return match; // Return unchanged if variable is missing
+
+      return opts.sanitizeForSystem ? sanitizeSystemVariableValue(resolvedStr) : resolvedStr;
     });
+
+    if (missing.length > 0) {
+      const uniqueMissing = Array.from(new Set(missing));
+      throw new PromptVariableError(
+        `Missing required prompt variable(s): ${uniqueMissing.join(", ")}.`,
+        uniqueMissing,
+        []
+      );
+    }
+
+    return rendered;
   }
 }

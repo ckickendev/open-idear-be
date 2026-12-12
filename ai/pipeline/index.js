@@ -1,12 +1,9 @@
 /**
  * ai/pipeline/index.js
  *
- * Responsibility:
- *   Barrel export for the pipeline layer.
- *   Exports: PipelineRunner, all pipeline definitions, and pipeline types.
- *
- * Why it exists:
- *   API route controllers import pipelines from here. When a new pipeline
- *   is added, it is registered in this file and is immediately available
- *   to all route handlers.
+ * @deprecated Legacy JavaScript pipeline barrel (verified zero production
+ * controller/service/test callers in Sprint 3 WP5.1 audit). Superseded by
+ * `ContentGenerationOrchestrator` and `CanonicalPublishingPipeline`.
+ * Retained for backward compatibility only; safe to remove after external
+ * script audit confirms zero references.
  */
