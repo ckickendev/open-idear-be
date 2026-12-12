@@ -510,7 +510,7 @@ class ShopOrderService extends Service {
 
     // 2. Reserve inventory for stocked items
     const reservedList = [];
-    const queryOpts = session ? { new: true, session } : { new: true };
+    const queryOpts = session ? { returnDocument: "after", session } : { returnDocument: "after" };
     const updateOpts = session ? { session } : {};
 
     try {
@@ -612,7 +612,7 @@ class ShopOrderService extends Service {
     if (!Array.isArray(order.items) || order.items.length === 0) {
       return true;
     }
-    const queryOpts = session ? { new: true, session } : { new: true };
+    const queryOpts = session ? { returnDocument: "after", session } : { returnDocument: "after" };
     const updateOpts = session ? { session } : {};
     const releasedList = [];
 
@@ -885,7 +885,7 @@ class ShopOrderService extends Service {
                   },
                 },
               },
-              { session, new: false }
+              { session, returnDocument: "before" }
             );
           } else if (candidate.status === "confirmed" && candidate.inventoryReserved) {
             // Disconnected / mock unit test environment fallback

@@ -134,7 +134,7 @@ class CategoryService extends Service {
                 strict: true,
             }),
             background_image: background_image,
-        }, { new: true });
+        }, { returnDocument: "after" });
         if (!category) {
             throw new NotFoundException("Category not found");
         }
@@ -142,7 +142,7 @@ class CategoryService extends Service {
     }
 
     async deleteCategory(id) {
-        const category = await Category.findByIdAndUpdate(id, { del_flag: 1 }, { new: true });
+        const category = await Category.findByIdAndUpdate(id, { del_flag: 1 }, { returnDocument: "after" });
         if (!category) {
             throw new NotFoundException("Category not found");
         }
@@ -150,7 +150,7 @@ class CategoryService extends Service {
     }
 
     async restoreCategory(id) {
-        const category = await Category.findByIdAndUpdate(id, { del_flag: 0 }, { new: true });
+        const category = await Category.findByIdAndUpdate(id, { del_flag: 0 }, { returnDocument: "after" });
         if (!category) {
             throw new NotFoundException("Category not found");
         }

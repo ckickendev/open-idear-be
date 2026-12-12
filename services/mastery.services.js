@@ -182,7 +182,7 @@ class MasteryService extends Service {
                     _id: new mongoose.Types.ObjectId(),
                 },
             },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: "after" }
         );
 
         return mastery;

@@ -114,7 +114,7 @@ class AssetRepository {
     const asset = await Asset.findOneAndUpdate(
       { _id: id, del_flag: 0 },
       { $set: updates },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!asset) throw new Error("Asset not found");
     return asset;
@@ -127,7 +127,7 @@ class AssetRepository {
     const asset = await Asset.findOneAndUpdate(
       { _id: id, del_flag: 0 },
       { $set: { del_flag: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!asset) throw new Error("Asset not found");
     return asset;

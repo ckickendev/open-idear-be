@@ -1073,7 +1073,7 @@ class PostService extends Service {
                     publishedAt: null,
                 },
             },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: "after" }
         );
 
         // 2. Ensure availableLocales contains validLocale on Post (never mutate published/author/del_flag)
@@ -1124,7 +1124,7 @@ class PostService extends Service {
             postUpdate.$set = parentSet;
         }
 
-        const updatedPost = await Post.findByIdAndUpdate(postId, postUpdate, { new: true });
+        const updatedPost = await Post.findByIdAndUpdate(postId, postUpdate, { returnDocument: "after" });
 
         // Invalidate partitioned caches
         memoryCache.invalidate('hot_posts_');
@@ -1167,7 +1167,7 @@ class PostService extends Service {
             });
             updatedPost = await Post.findByIdAndUpdate(postId, {
                 published: hasPublishedTranslation > 0,
-            }, { new: true });
+            }, { returnDocument: "after" });
         } else {
             // Update all translations and parent Post
             await PostTranslation.updateMany(
@@ -1176,7 +1176,7 @@ class PostService extends Service {
             );
             updatedPost = await Post.findByIdAndUpdate(postId, {
                 published: isPub,
-            }, { new: true });
+            }, { returnDocument: "after" });
         }
         memoryCache.invalidate('hot_posts_');
         memoryCache.invalidate('hot_posts_en');
@@ -1336,11 +1336,11 @@ class PostService extends Service {
                         readtime: existingPost.readtime || 0,
                     },
                 },
-                { upsert: true, new: true }
+                { upsert: true, returnDocument: "after" }
             );
 
             // Update parent Post
-            const updatedPost = await Post.findByIdAndUpdate(postId, postUpdateFields, { new: true });
+            const updatedPost = await Post.findByIdAndUpdate(postId, postUpdateFields, { returnDocument: "after" });
 
             // Ensure ArticleVersion 1.0 snapshot exists for newly published post
             const { articleVersionService } = require("./articleVersion.services");
@@ -2011,14 +2011,14 @@ class PostService extends Service {
     }
 
     deletePost = async (postId) => {
-        const post = await Post.findByIdAndUpdate(postId, { del_flag: 1 }, { new: true });
+        const post = await Post.findByIdAndUpdate(postId, { del_flag: 1 }, { returnDocument: "after" });
         if (!post) throw new NotFoundException("Post not found");
         memoryCache.invalidate('hot_posts_');
         return { success: true };
     };
 
     restorePost = async (postId) => {
-        const post = await Post.findByIdAndUpdate(postId, { del_flag: 0 }, { new: true });
+        const post = await Post.findByIdAndUpdate(postId, { del_flag: 0 }, { returnDocument: "after" });
         if (!post) throw new NotFoundException("Post not found");
         memoryCache.invalidate('hot_posts_');
         return { success: true };

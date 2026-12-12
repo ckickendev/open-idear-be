@@ -98,7 +98,7 @@ class AIJobService extends Service {
                 completedAt: new Date(),
                 outputReference: outputReference || undefined,
             },
-            { new: true }
+            { returnDocument: "after" }
         );
     }
 
@@ -121,7 +121,7 @@ class AIJobService extends Service {
                 errorCode,
                 completedAt: new Date(),
             },
-            { new: true }
+            { returnDocument: "after" }
         );
     }
 }

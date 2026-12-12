@@ -101,7 +101,7 @@ class ContributionService extends Service {
                 update.reviewedBy = adminId;
                 update.reviewedAt = new Date();
             }
-            const contribution = await Contribution.findByIdAndUpdate(contributionId, update, { new: true })
+            const contribution = await Contribution.findByIdAndUpdate(contributionId, update, { returnDocument: "after" })
                 .populate("user", "name username email avatar");
             if (!contribution) throw new NotFoundException("Contribution not found");
             return contribution;
@@ -115,7 +115,7 @@ class ContributionService extends Service {
      * ADMIN: Soft delete contribution
      */
     deleteContribution = async (contributionId) => {
-        const contribution = await Contribution.findByIdAndUpdate(contributionId, { del_flag: 1 }, { new: true });
+        const contribution = await Contribution.findByIdAndUpdate(contributionId, { del_flag: 1 }, { returnDocument: "after" });
         if (!contribution) throw new NotFoundException("Contribution not found");
         return { success: true };
     };

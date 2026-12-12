@@ -47,7 +47,7 @@ class DistributedLockService {
         },
         {
           upsert: true,
-          new: true,
+          returnDocument: "after",
         }
       );
 

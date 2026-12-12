@@ -22,11 +22,11 @@ class TopicService extends Service {
         if (updateData.name) {
             updateData.slug = slugify(updateData.name, { lower: true, strict: true });
         }
-        return Topic.findByIdAndUpdate(id, updateData, { new: true });
+        return Topic.findByIdAndUpdate(id, updateData, { returnDocument: "after" });
     }
 
     async deleteTopic(id) {
-        return Topic.findByIdAndUpdate(id, { del_flag: 1 }, { new: true });
+        return Topic.findByIdAndUpdate(id, { del_flag: 1 }, { returnDocument: "after" });
     }
 }
 
