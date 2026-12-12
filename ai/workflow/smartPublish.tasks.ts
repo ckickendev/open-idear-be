@@ -21,11 +21,19 @@ const Category = require("../../models/category.schema");
 
 // ─── Task 1: Generate SEO Description ───────────────────────────────────────
 
+export interface SmartPublishTaskContextOptions {
+  readonly locale?: string;
+  readonly brandVoice?: Record<string, any>;
+  readonly brandVoiceId?: string;
+  readonly featureId?: string;
+}
+
 export async function generateDescription(
   title: string,
   content: string,
   signal?: AbortSignal,
-  userId?: string
+  userId?: string,
+  contextOpts: SmartPublishTaskContextOptions = {}
 ): Promise<DescriptionResult> {
   const truncatedContent = content.slice(0, 3000);
 
@@ -37,11 +45,15 @@ export async function generateDescription(
       title: title || "Untitled",
       content: truncatedContent,
     },
+    ...(contextOpts.locale ? { context: { language: contextOpts.locale } } : {}),
     responseFormat: "json",
     defaultModel: "fast",
     schema: DescriptionResultSchema,
     ...(signal !== undefined && { signal }),
     ...(userId ? { userId } : {}),
+    ...(contextOpts.featureId ? { featureId: contextOpts.featureId } : {}),
+    ...(contextOpts.brandVoice !== undefined ? { brandVoice: contextOpts.brandVoice } : {}),
+    ...(contextOpts.brandVoiceId !== undefined ? { brandVoiceId: contextOpts.brandVoiceId } : {}),
   });
 
   if (!result.success || !result.data) {
@@ -57,7 +69,8 @@ export async function suggestTags(
   title: string,
   content: string,
   signal?: AbortSignal,
-  userId?: string
+  userId?: string,
+  contextOpts: SmartPublishTaskContextOptions = {}
 ): Promise<TagsResult> {
   // Fetch existing tags to prefer them
   let existingTagNames: string[] = [];
@@ -82,11 +95,15 @@ export async function suggestTags(
       content: truncatedContent,
       existingTagsSection,
     },
+    ...(contextOpts.locale ? { context: { language: contextOpts.locale } } : {}),
     responseFormat: "json",
     defaultModel: "fast",
     schema: TagsResultSchema,
     ...(signal !== undefined && { signal }),
     ...(userId ? { userId } : {}),
+    ...(contextOpts.featureId ? { featureId: contextOpts.featureId } : {}),
+    ...(contextOpts.brandVoice !== undefined ? { brandVoice: contextOpts.brandVoice } : {}),
+    ...(contextOpts.brandVoiceId !== undefined ? { brandVoiceId: contextOpts.brandVoiceId } : {}),
   });
 
   if (!result.success || !result.data) {
@@ -102,7 +119,8 @@ export async function detectCategory(
   title: string,
   content: string,
   signal?: AbortSignal,
-  userId?: string
+  userId?: string,
+  contextOpts: SmartPublishTaskContextOptions = {}
 ): Promise<CategoryDetectionResult> {
   // Fetch existing categories
   let categories: Array<{ _id: string; name: string }> = [];
@@ -130,11 +148,15 @@ export async function detectCategory(
       content: truncatedContent,
       categoryList,
     },
+    ...(contextOpts.locale ? { context: { language: contextOpts.locale } } : {}),
     responseFormat: "json",
     defaultModel: "fast",
     schema: CategoryDetectionResultSchema,
     ...(signal !== undefined && { signal }),
     ...(userId ? { userId } : {}),
+    ...(contextOpts.featureId ? { featureId: contextOpts.featureId } : {}),
+    ...(contextOpts.brandVoice !== undefined ? { brandVoice: contextOpts.brandVoice } : {}),
+    ...(contextOpts.brandVoiceId !== undefined ? { brandVoiceId: contextOpts.brandVoiceId } : {}),
   });
 
   if (!result.success || !result.data) {

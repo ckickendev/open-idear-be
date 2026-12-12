@@ -49,6 +49,8 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
     const explicitBrandVoice = options.brandVoice ?? input?.brandVoice ?? input?.brandVoiceProfile;
     const explicitBrandVoiceId = options.brandVoiceId ?? input?.brandVoiceId;
     const resolvedUserId = options.userId || (options.context as any)?.userId;
+    const resolvedFeatureId = options.featureId || (options.context as any)?.featureId;
+    const resolvedRequestId = options.requestId || (options.context as any)?.requestId;
 
     const facadeResult = await this.getFacade().execute<TOutput>({
       scope,
@@ -64,6 +66,7 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
       ...(options.maxTokensOverride !== undefined && { maxTokensOverride: options.maxTokensOverride }),
       ...(options.signal !== undefined && { signal: options.signal }),
       ...(resolvedUserId && { userId: resolvedUserId }),
+      ...(resolvedFeatureId && { featureId: resolvedFeatureId }),
       ...(explicitBrandVoice !== undefined && { brandVoice: explicitBrandVoice }),
       ...(explicitBrandVoiceId !== undefined && { brandVoiceId: explicitBrandVoiceId }),
     });
@@ -84,6 +87,9 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
       ...(facadeResult.tokenUsage !== undefined && { tokenUsage: facadeResult.tokenUsage }),
       executionTimeMs: facadeResult.executionTimeMs,
       estimatedCost: facadeResult.estimatedCost,
+      promptName: this.promptName,
+      ...(options.promptVersionOverride !== undefined && { promptVersion: options.promptVersionOverride }),
+      ...(resolvedRequestId && { requestId: resolvedRequestId }),
     };
   }
 
@@ -113,6 +119,7 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
     const explicitBrandVoice = options.brandVoice ?? input?.brandVoice ?? input?.brandVoiceProfile;
     const explicitBrandVoiceId = options.brandVoiceId ?? input?.brandVoiceId;
     const resolvedUserId = options.userId || (options.context as any)?.userId;
+    const resolvedFeatureId = options.featureId || (options.context as any)?.featureId;
 
     return yield* this.getFacade().executeStream({
       scope,
@@ -126,6 +133,7 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
       ...(options.maxTokensOverride !== undefined && { maxTokensOverride: options.maxTokensOverride }),
       ...(options.signal !== undefined && { signal: options.signal }),
       ...(resolvedUserId && { userId: resolvedUserId }),
+      ...(resolvedFeatureId && { featureId: resolvedFeatureId }),
       ...(explicitBrandVoice !== undefined && { brandVoice: explicitBrandVoice }),
       ...(explicitBrandVoiceId !== undefined && { brandVoiceId: explicitBrandVoiceId }),
     });

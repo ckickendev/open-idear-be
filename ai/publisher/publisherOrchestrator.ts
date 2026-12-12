@@ -9,6 +9,12 @@ import {
   type ValidationResult,
 } from "../agent/publisher";
 import { PublisherCoverImageService, type CoverImageResult } from "./publisherCoverImage.service";
+import {
+  createExecutionContext,
+  normalizeAgentLocale,
+  toAgentOptions,
+  type AgentLocale,
+} from "../agent/canonical";
 
 export type PublisherState =
   | "IDLE"
@@ -25,6 +31,11 @@ export interface PublisherInput {
   audience?: string;
   additionalInstructions?: string;
   userId?: string;
+  articleId?: string;
+  locale?: AgentLocale | string;
+  requestId?: string;
+  featureId?: string;
+  workflowId?: string;
   coverSource?: "internet" | "ai" | "none";
   brandVoice?: Record<string, any>;
   brandVoiceId?: string;
@@ -67,7 +78,8 @@ export class PublisherOrchestrator {
   }
 
   /**
-   * Initializes a clean run context.
+   * Initializes a clean run context preserving verified identity,
+   * explicit BrandVoice selection, locale, articleId, and correlation metadata.
    */
   public createContext(input: PublisherInput): PublisherRunContext {
     return {
@@ -76,8 +88,15 @@ export class PublisherOrchestrator {
         topic: input.topic.trim(),
         audience: input.audience || "developers",
         additionalInstructions: input.additionalInstructions || "",
-        userId: input.userId,
+        ...(input.userId !== undefined && { userId: input.userId }),
         coverSource: input.coverSource ?? "internet",
+        ...(input.articleId !== undefined && { articleId: input.articleId }),
+        ...(input.locale !== undefined && { locale: normalizeAgentLocale(input.locale) }),
+        ...(input.requestId !== undefined && { requestId: input.requestId }),
+        ...(input.featureId !== undefined && { featureId: input.featureId }),
+        ...(input.workflowId !== undefined && { workflowId: input.workflowId }),
+        ...(input.brandVoice !== undefined && { brandVoice: input.brandVoice }),
+        ...(input.brandVoiceId !== undefined && { brandVoiceId: input.brandVoiceId }),
       },
       updatedAt: new Date().toISOString(),
     };
@@ -95,12 +114,19 @@ export class PublisherOrchestrator {
         ? (inputOrContext as PublisherRunContext)
         : this.createContext(inputOrContext as PublisherInput);
 
-    const options = {
-      ...(signal ? { signal } : {}),
-      ...(ctx.input.userId ? { userId: ctx.input.userId } : {}),
-      ...(ctx.input.brandVoice !== undefined ? { brandVoice: ctx.input.brandVoice } : {}),
-      ...(ctx.input.brandVoiceId !== undefined ? { brandVoiceId: ctx.input.brandVoiceId } : {}),
-    };
+    // Build a validated per-invocation canonical execution context (never stored on `this`).
+    const executionCtx = createExecutionContext({
+      verifiedUserId: ctx.input.userId,
+      articleId: ctx.input.articleId,
+      locale: ctx.input.locale,
+      requestId: ctx.input.requestId,
+      featureId: ctx.input.featureId || "publish_by_ai",
+      workflowId: ctx.input.workflowId,
+      brandVoice: ctx.input.brandVoice,
+      brandVoiceId: ctx.input.brandVoiceId,
+      signal,
+    });
+    const options = toAgentOptions(executionCtx);
 
     try {
       // 1. PLANNING

@@ -2,6 +2,7 @@ import { BaseAgent } from "../agent/base.agent";
 import { growthTaskRegistry, type GrowthTask, type GrowthTaskResult, type GrowthTaskContext } from "./growthTask.registry";
 import { ZodSchema } from "zod";
 import { AgentOptions } from "../agent/types";
+import { createExecutionContext, toAgentOptions } from "../agent/canonical";
 
 /**
  * =============================================================================
@@ -51,10 +52,27 @@ export class GrowthEngine {
     };
 
     try {
-      const result = await agent.execute(inputPayload, {
-        ...(context.signal !== undefined && { signal: context.signal }),
-        ...options,
+      const executionCtx = createExecutionContext({
+        verifiedUserId: context.userId ?? options.userId,
+        articleId: context.postId ?? options.articleId,
+        locale: (options.context as any)?.language,
+        requestId: options.requestId,
+        featureId: options.featureId || (options.context as any)?.featureId,
+        workflowId: options.workflowId,
+        brandVoice: options.brandVoice,
+        brandVoiceId: options.brandVoiceId,
+        signal: context.signal ?? options.signal,
       });
+
+      const {
+        userId: _u,
+        brandVoice: _bv,
+        brandVoiceId: _bvId,
+        signal: _sig,
+        ...optionOverrides
+      } = options;
+
+      const result = await agent.execute(inputPayload, toAgentOptions(executionCtx, optionOverrides));
 
       if (!result.success) {
         return {

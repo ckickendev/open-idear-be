@@ -44,6 +44,7 @@ const {
   ConcurrencyLimitError,
 } = require("../ai/execution");
 const { postService } = require("../services");
+const { aiUsageService } = require("../ai/usage/service/aiUsage.service");
 
 function oid(hexSuffix) {
   return new mongoose.Types.ObjectId(hexSuffix.padStart(24, "0").slice(0, 24));
@@ -106,6 +107,8 @@ async function runTests() {
     select: async () => usersByEmail.get(filter?.email) || null,
   }));
 
+  patch(aiUsageService, "recordUsage", async (dto) => dto);
+
   patch(BrandVoice, "findById", (id) => ({
     lean: async () =>
       String(id) === String(brandVoiceId)
@@ -114,9 +117,8 @@ async function runTests() {
             user: userAId,
             name: "Systems Engineering Voice",
             tone: "rigorous and concise",
-            targetAudience: "Distributed Systems Engineers",
-            writingRules: ["Prefer concrete latency numbers"],
-            bannedWords: ["synergy"],
+            codeStyle: "production-grade TypeScript",
+            emoji: "none",
           }
         : null,
   }));
@@ -273,6 +275,7 @@ async function runTests() {
   };
 
   async function test(name, fn) {
+    defaultRateLimitStore.reset();
     try {
       await fn();
       console.log(`  ✓ ${name}`);
@@ -495,8 +498,9 @@ async function runTests() {
       assert.strictEqual(bvRes.status, 200);
       const bvPrompt = capturedProviderMessages[0].map((m) => m.content).join("\n");
       assert.ok(
-        bvPrompt.includes("Prefer concrete latency numbers"),
-        "Explicitly selected BrandVoice writingRules must be injected"
+        bvPrompt.includes("Writing Tone: rigorous and concise") &&
+          bvPrompt.includes("Code Snippet Preference: production-grade TypeScript"),
+        "Explicitly selected BrandVoice instructions must be injected into the outline prompt"
       );
 
       // ConcurrencyLimitError surfaces 429 + Retry-After (no direct fallback or mock boilerplate)

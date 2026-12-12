@@ -5,7 +5,15 @@ const aiJobSchema = new Schema(
   {
     type: {
       type: String,
-      enum: ["course_intelligence", "media_metadata", "article_planning", "article_writing", "custom"],
+      enum: [
+        "course_intelligence",
+        "media_metadata",
+        "article_planning",
+        "article_writing",
+        "content_generation",
+        "publishing_preparation",
+        "custom",
+      ],
       default: "course_intelligence",
       index: true,
     },
@@ -118,6 +126,52 @@ const aiJobSchema = new Schema(
     completedAt: {
       type: Date,
       default: null,
+    },
+    // ── Sprint 3 WP5.1D: Additive Persistent Checkpoint Fields (zero migration) ──
+    articleId: {
+      type: Schema.Types.ObjectId,
+      ref: "post",
+      default: null,
+      index: true,
+    },
+    workflowType: {
+      type: String,
+      enum: ["content_generation", "publishing_preparation", null],
+      default: null,
+      index: true,
+    },
+    currentStage: {
+      type: String,
+      default: null,
+    },
+    checkpointVersion: {
+      type: Number,
+      default: 1,
+    },
+    checkpointSeq: {
+      type: Number,
+      default: 0,
+    },
+    checkpoint: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
+    stageIdempotencyKeys: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
+    retryable: {
+      type: Boolean,
+      default: true,
+    },
+    cancelledAt: {
+      type: Date,
+      default: null,
+    },
+    expiresAt: {
+      type: Date,
+      default: null,
+      index: true,
     },
   },
   {

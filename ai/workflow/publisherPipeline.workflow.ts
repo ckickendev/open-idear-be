@@ -14,10 +14,16 @@
 //  - Returns a fully typed PublisherPipelineResult ready for the editor.
 // =============================================================================
 
-import { PlannerAgent, type PlannerInput, type PlannerOutline } from "../agent/planner.agent";
+import { PlannerAgent } from "../agent/planner.agent";
 import { WriterAgent } from "../agent/writer.agent";
 import type { ImageSuggestion, VisualSuggestion } from "../agent/writer.schema";
 import { ContentStructureService, type ArticleBlock } from "../content/contentStructure.service";
+import { ContentGenerationOrchestrator } from "./contentGeneration.orchestrator";
+import {
+  createExecutionContext,
+  type CanonicalExecutionContext,
+} from "../agent/canonical";
+import type { BrandVoiceProfile } from "../brand-voice";
 
 // ─── Input / Output Types ─────────────────────────────────────────────────────
 
@@ -38,6 +44,20 @@ export interface PublisherPipelineInput {
   readonly additionalInstructions?: string;
   /** Target language/locale (e.g. 'en', 'vi'). Defaults to 'en'. */
   readonly language?: string;
+  /** Verified authenticated userId from req.userInfo._id */
+  readonly userId?: string;
+  /** Target article/draft ID if operating on an existing Post */
+  readonly articleId?: string;
+  /** Explicitly selected inline BrandVoice profile (never auto-defaulted) */
+  readonly brandVoice?: Partial<BrandVoiceProfile>;
+  /** Explicitly selected saved BrandVoice profile ID */
+  readonly brandVoiceId?: string;
+  /** Per-invocation correlation ID */
+  readonly requestId?: string;
+  /** Registered feature identifier (defaults to 'publish_by_ai') */
+  readonly featureId?: string;
+  /** Optional workflow correlation ID */
+  readonly workflowId?: string;
 }
 
 export interface PublisherPipelineResult {
@@ -68,91 +88,69 @@ export interface PublisherPipelineResult {
 // ─── Workflow ─────────────────────────────────────────────────────────────────
 
 export class PublisherPipelineWorkflow {
-  private readonly plannerAgent: PlannerAgent;
-  private readonly writerAgent: WriterAgent;
+  private readonly orchestrator: ContentGenerationOrchestrator;
 
   constructor(plannerAgent?: PlannerAgent, writerAgent?: WriterAgent) {
-    this.plannerAgent = plannerAgent ?? new PlannerAgent();
-    this.writerAgent = writerAgent ?? new WriterAgent();
+    this.orchestrator = new ContentGenerationOrchestrator({
+      ...(plannerAgent !== undefined && { plannerAgent }),
+      ...(writerAgent !== undefined && { writerAgent }),
+    });
   }
 
   /**
-   * Executes the full publisher pipeline sequentially.
-   * Throws on any stage failure — the controller handles error responses.
+   * Executes the full publisher pipeline via the canonical ContentGenerationOrchestrator.
+   * Preserves exact PublisherPipelineResult contract for existing callers.
    */
   public async execute(
     input: PublisherPipelineInput,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    executionContext?: CanonicalExecutionContext
   ): Promise<PublisherPipelineResult> {
-    const language = input.language === "vi" ? "vi" : "en";
-    const options = {
-      signal,
-      context: { language },
-    };
+    const resolvedCtx =
+      executionContext ??
+      createExecutionContext({
+        verifiedUserId: input.userId,
+        articleId: input.articleId,
+        locale: input.language,
+        requestId: input.requestId,
+        featureId: input.featureId || "publish_by_ai",
+        workflowId: input.workflowId,
+        brandVoice: input.brandVoice,
+        brandVoiceId: input.brandVoiceId,
+        signal,
+      });
 
-    // ── Stage 1: Planner ──────────────────────────────────────────────────────
-    const plannerInput: PlannerInput = {
-      topic: input.topic,
-      audience: input.audience ?? "developers",
-      goal: input.goal ?? "educate",
-      tone: input.tone ?? "informative",
-      length: input.length ?? "medium",
-      category: input.category ?? "general",
-    };
-
-    const plannerResult = await this.plannerAgent.execute(plannerInput, options);
-    if (!plannerResult.success || !plannerResult.data) {
-      throw new Error("PublisherPipeline: Planner stage failed. Check server logs for details.");
-    }
-    const plan: PlannerOutline = plannerResult.data;
-
-    // ── Stage 2: Writer (non-streaming) ───────────────────────────────────────
-    const writerResult = await this.writerAgent.execute(
+    const generated = await this.orchestrator.generateFromTopic(
       {
-        plan,
+        topic: input.topic,
+        audience: input.audience ?? "developers",
+        goal: input.goal ?? "educate",
+        tone: input.tone ?? "informative",
+        length: input.length ?? "medium",
+        category: input.category ?? "general",
         additionalInstructions: input.additionalInstructions ?? "",
       },
-      options
+      resolvedCtx
     );
 
-    if (!writerResult.success || !writerResult.data) {
-      throw new Error("PublisherPipeline: Writer stage failed. Check server logs for details.");
-    }
-    const { markdown, estimatedReadingTime, imageSuggestions, visualSuggestions } = writerResult.data;
-
-    // ── Stage 3: Content Structure ────────────────────────────────────────────
-    const structureResult = ContentStructureService.buildArticleStructure({ markdown });
-    const blocks = structureResult.blocks as ArticleBlock[];
-
-    // ── Stage 4: SEO Derivation ───────────────────────────────────────────────
-    const slug = plan.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "");
-
-    // Strip markdown syntax and cap at 160 chars for the meta description
-    const description = markdown
-      .replace(/#{1,6}\s+/g, "")   // remove headings
-      .replace(/[*_`~]/g, "")       // remove inline markup
-      .replace(/\n+/g, " ")         // flatten newlines
-      .trim()
-      .slice(0, 160);
-
-    // Use up to 8 keywords as tags
-    const tags = (plan.keywords ?? []).slice(0, 8);
+    // Ensure blocks are populated even if a mocked WriterAgent omitted includeBlocks processing
+    const blocks =
+      generated.blocks.length > 0
+        ? generated.blocks
+        : (ContentStructureService.buildArticleStructure({ markdown: generated.markdown }).blocks as ArticleBlock[]);
 
     return {
-      title: plan.title,
-      slug,
-      description,
-      category: input.category ?? "general",
-      tags,
+      title: generated.title,
+      slug: generated.slug,
+      description: generated.description,
+      category: generated.category,
+      tags: generated.tags,
       blocks,
-      markdown,
-      keywords: plan.keywords ?? [],
-      estimatedReadingTime: estimatedReadingTime ?? Math.max(1, Math.ceil(markdown.split(/\s+/).length / 225)),
-      imageSuggestions: imageSuggestions ?? [],
-      visualSuggestions: visualSuggestions ?? [],
+      markdown: generated.markdown,
+      keywords: generated.keywords,
+      estimatedReadingTime: generated.estimatedReadingTime,
+      imageSuggestions: generated.imageSuggestions,
+      visualSuggestions: generated.visualSuggestions,
     };
   }
 }

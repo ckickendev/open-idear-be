@@ -323,6 +323,21 @@ export const DEFAULT_PROMPT_VARIABLE_CONTRACTS: Record<string, PromptVariableCon
   "social-post": { required: ["content"] },
   suggest: { required: ["content"] },
   image: { required: [] },
+  research: {
+    required: ["topic", "sourcesJson"],
+    optionalDefaults: {
+      audience: "General technical readers",
+      language: "English",
+    },
+  },
+  "fact-check": {
+    required: ["articleContent", "evidenceJson"],
+    optionalDefaults: {
+      articleTitle: "Untitled Article",
+      language: "English",
+      maxClaims: "20",
+    },
+  },
 };
 
 /**

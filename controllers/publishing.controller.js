@@ -1,10 +1,12 @@
 const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
-const { AuthMiddleware } = require("../middlewares/auth.middleware");
+const { AuthMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
 const { aiTextLimiter } = require("../middlewares/aiRateLimit.middleware");
 const { Post } = require("../models");
-const { publishingEngine, aiFeatureRegistry } = require("../ai");
+const { aiFeatureRegistry, BrandVoiceService } = require("../ai");
+const { createExecutionContext } = require("../ai/agent");
+const { canonicalPublishingPipeline } = require("../ai/workflow/publishingPipeline");
 
 /**
  * =============================================================================
@@ -59,26 +61,51 @@ class PublishingController extends Controller {
       return res.status(404).json({ error: `Article with ID "${articleId}" not found.` });
     }
 
-    // 2. Validate author ownership permissions
-    if (post.author.toString() !== req.userInfo._id.toString()) {
+    // 2. Validate author ownership or verified admin permissions
+    const verifiedUserId = req.userInfo._id.toString();
+    const isOwner = post.author && post.author.toString() === verifiedUserId;
+    if (!isOwner && !isAdminUser(req.userInfo)) {
       return res.status(403).json({ error: "Access denied. You do not own this article." });
     }
 
-    // 3. Delegate execution to PublishingEngine
-    const result = await publishingEngine.executeTask(
+    // 3. Validate explicit BrandVoice upfront if supplied
+    const resolvedBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: verifiedUserId,
+      brandVoice: req.body.brandVoice,
+      brandVoiceId: req.body.brandVoiceId,
+    });
+
+    // 4. Delegate execution to CanonicalPublishingPipeline with verified identity & cancellation signal
+    const abortController = new AbortController();
+    req.on("close", () => abortController.abort());
+    const targetLocale = (req.body.language || req.body.locale || req.headers["x-locale"] || "en").toLowerCase();
+    const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+
+    // Never allow caller-provided context.userId to spoof verified identity
+    const { userId: _ignoredUserId, ...safeClientContext } =
+      context && typeof context === "object" ? context : {};
+
+    const execCtx = createExecutionContext({
+      verifiedUserId,
+      articleId,
+      locale: validatedLocale,
+      featureId: feature.id,
+      ...(resolvedBrandVoice !== undefined && { brandVoice: resolvedBrandVoice }),
+      signal: abortController.signal,
+    });
+
+    const result = await canonicalPublishingPipeline.runPreflightTask(
       task,
       post,
-      {
-        postId: articleId,
-        userId: req.userInfo._id,
-      },
+      execCtx,
       {
         context: {
-          ...context,
+          ...safeClientContext,
+          language: validatedLocale,
           category: post.category ? String(post.category) : undefined,
           featureId: feature.id,
           telemetryKey: feature.telemetryKey,
-        }
+        },
       }
     );
 

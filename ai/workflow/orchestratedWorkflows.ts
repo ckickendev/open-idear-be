@@ -2,11 +2,11 @@
 //  AI WORKFLOW — ORCHESTRATION PLATFORM WORKFLOWS
 //  ai/workflow/orchestratedWorkflows.ts
 //
-//  Design Decisions:
-//  - Declares the Tutorial, Affiliate, News, and Comparison workflows.
-//  - Fully built on top of the generic OrchestratedWorkflow interface.
-//  - Reuses the shared, registered task IDs (planner-task, writer-task, etc.).
-//  - Enforces clean declarative mapping bindings for inputs and outputs.
+//  @deprecated Legacy unused workflow scaffolds (verified zero controller/service
+//  callers in Sprint 3 WP5.1 audit). Superseded by `ContentGenerationOrchestrator`
+//  (`ai/workflow/contentGeneration.orchestrator.ts`). Retained for backward-compatible
+//  exports only; safe to retire once external scripts/barrel consumers confirm
+//  zero usage.
 // =============================================================================
 
 import { OrchestratedWorkflow, workflowRegistry } from "../orchestration";

@@ -34,6 +34,14 @@ export interface AgentOptions {
   readonly brandVoice?: Partial<BrandVoiceProfile>;
   /** Explicitly selected saved BrandVoice profile ID (verified for ownership) */
   readonly brandVoiceId?: string;
+  /** Registered AI feature identifier for telemetry and policy resolution */
+  readonly featureId?: string;
+  /** Per-invocation correlation ID */
+  readonly requestId?: string;
+  /** Target article/post ID when operating on an existing draft */
+  readonly articleId?: string;
+  /** Optional workflow correlation ID */
+  readonly workflowId?: string;
 }
 
 /**
@@ -49,4 +57,8 @@ export interface AgentResult<T = any> {
   readonly executionTimeMs: number;
   /** Estimated cost of the request in USD */
   readonly estimatedCost: number;
+  /** Prompt metadata for observability */
+  readonly promptName?: string;
+  readonly promptVersion?: string;
+  readonly requestId?: string;
 }

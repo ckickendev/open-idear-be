@@ -2,7 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
 const { formatSafeError } = require("../utils/sanitizeError");
-const { AuthMiddleware, AdminMiddleware } = require("../middlewares/auth.middleware");
+const { AuthMiddleware, AdminMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
 const {
   AI_INPUT_LIMITS,
   validateRequiredString,
@@ -22,6 +22,12 @@ const {
 } = require("../middlewares/aiRateLimit.middleware");
 const { buildSearchQuery } = require("../services/imageSearch/searchQueryBuilder");
 const { CreateArticlePlanningWorkflow, CreateArticleWorkflow, ArticleTranslationWorkflow, WriterAgent, diagramAgent, PublisherOrchestrator, PublisherCoverImageService, BrandVoiceService, InternalLinkAgent, aiFeatureRegistry, ideaGeneratorService, briefGeneratorService, outlineGeneratorService, contentInventoryService } = require("../ai");
+const { outlineAgent, createExecutionContext } = require("../ai/agent");
+const {
+  workflowCheckpointService,
+  toSafeJobStatusView,
+} = require("../ai/workflow");
+const { AIJob } = require("../models");
 const { ContentStructureService } = require("../ai/content/contentStructure.service");
 const { PublisherPipelineWorkflow } = require("../ai/workflow/publisherPipeline.workflow");
 const { aiImageGenerationOrchestratorService } = require("../services/aiImageGeneration.services");
@@ -139,17 +145,24 @@ class AIController extends Controller {
    * Triggers the article writing and compilation workflow.
    */
   writeArticle = asyncHandler(async (req, res) => {
-    const { plan, additionalInstructions } = req.body;
+    const { plan, outline, brief, additionalInstructions } = req.body;
 
-    // 1. Validate request parameters
-    if (!plan || typeof plan !== "object") {
-      return res.status(400).json({ error: "plan is required" });
+    const hasOutline = outline && typeof outline === "object" && !Array.isArray(outline);
+    const hasPlan = plan && typeof plan === "object" && !Array.isArray(plan);
+
+    // 1. Validate request parameters (accepts canonical ContentOutline or legacy PlannerOutline)
+    if (!hasOutline && !hasPlan) {
+      return res.status(400).json({ error: "outline or plan is required" });
     }
-    const writeErr =
-      validateRequiredString(plan.title, "plan.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
-      validateArrayBounds(plan.outline, "plan.outline", { required: true, min: 1, max: 50 }) ||
-      validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
-      validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT);
+    const writeErr = hasOutline
+      ? validateRequiredString(outline.title, "outline.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+        validateArrayBounds(outline.sections, "outline.sections", { required: true, min: 1, max: 50 }) ||
+        validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+        validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT)
+      : validateRequiredString(plan.title, "plan.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+        validateArrayBounds(plan.outline, "plan.outline", { required: true, min: 1, max: 50 }) ||
+        validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+        validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT);
     if (writeErr) {
       return res.status(400).json({ error: writeErr });
     }
@@ -161,7 +174,8 @@ class AIController extends Controller {
     const feature = aiFeatureRegistry.get("article_writer");
     const workflow = new CreateArticleWorkflow();
     const result = await workflow.execute({
-      plan,
+      ...(hasOutline ? { outline } : { plan }),
+      ...(brief && typeof brief === "object" ? { brief } : {}),
       additionalInstructions: additionalInstructions || "",
       language: validatedLocale,
     }, {
@@ -197,17 +211,24 @@ class AIController extends Controller {
    * Supports client connection close cancellation via AbortSignal.
    */
   streamArticle = asyncHandler(async (req, res) => {
-    const { plan, additionalInstructions } = req.body;
+    const { plan, outline, brief, additionalInstructions } = req.body;
 
-    // 1. Validate request parameters
-    if (!plan || typeof plan !== "object") {
-      return res.status(400).json({ error: "plan is required" });
+    const hasOutline = outline && typeof outline === "object" && !Array.isArray(outline);
+    const hasPlan = plan && typeof plan === "object" && !Array.isArray(plan);
+
+    // 1. Validate request parameters (accepts canonical ContentOutline or legacy PlannerOutline)
+    if (!hasOutline && !hasPlan) {
+      return res.status(400).json({ error: "outline or plan is required" });
     }
-    const writeErr =
-      validateRequiredString(plan.title, "plan.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
-      validateArrayBounds(plan.outline, "plan.outline", { required: true, min: 1, max: 50 }) ||
-      validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
-      validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT);
+    const writeErr = hasOutline
+      ? validateRequiredString(outline.title, "outline.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+        validateArrayBounds(outline.sections, "outline.sections", { required: true, min: 1, max: 50 }) ||
+        validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+        validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT)
+      : validateRequiredString(plan.title, "plan.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
+        validateArrayBounds(plan.outline, "plan.outline", { required: true, min: 1, max: 50 }) ||
+        validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+        validateOptionalString(req.body.userPreference, "userPreference", AI_INPUT_LIMITS.MEDIUM_TEXT);
     if (writeErr) {
       return res.status(400).json({ error: writeErr });
     }
@@ -241,7 +262,8 @@ class AIController extends Controller {
 
     try {
       const stream = agent.executeStream({
-        plan,
+        ...(hasOutline ? { outline } : { plan }),
+        ...(brief && typeof brief === "object" ? { brief } : {}),
         additionalInstructions: `${additionalInstructions || ""}\n\nCRITICAL LANGUAGE REQUIREMENT: Write the ENTIRE article strictly in ${langLabel}. All section headings, paragraphs, bullet points, callouts, and explanations must strictly match ${langLabel}. Do NOT mix English and Vietnamese.`,
         language: validatedLocale,
       }, {
@@ -840,11 +862,26 @@ class AIController extends Controller {
       length,
       category,
       additionalInstructions,
+      brandVoice,
+      brandVoiceId,
+      language,
+      locale,
     } = req.body;
 
     if (!topic || !topic.trim()) {
       return res.status(400).json({ error: "topic is required" });
     }
+
+    const verifiedUserId = req.userInfo?._id?.toString();
+    const targetLocale = (language || locale || req.headers["x-locale"] || "en").toLowerCase();
+    const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+
+    // Validate/authorize explicit BrandVoice upfront so cross-user/invalid profiles fail closed
+    const resolvedBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: verifiedUserId,
+      brandVoice,
+      brandVoiceId,
+    });
 
     const feature = aiFeatureRegistry.get("publish_by_ai");
     const abortController = new AbortController();
@@ -860,6 +897,10 @@ class AIController extends Controller {
         length: length || "medium",
         category: category || "general",
         additionalInstructions: additionalInstructions || "",
+        language: validatedLocale,
+        userId: verifiedUserId,
+        featureId: feature.id,
+        ...(resolvedBrandVoice !== undefined && { brandVoice: resolvedBrandVoice }),
       },
       abortController.signal
     );
@@ -884,11 +925,30 @@ class AIController extends Controller {
    * State Machine: IDLE → PLANNING → WRITING → SEO → VALIDATING → DONE
    */
   publishMultiAgent = asyncHandler(async (req, res) => {
-    const { topic, audience, additionalInstructions, coverSource } = req.body;
+    const {
+      topic,
+      audience,
+      additionalInstructions,
+      coverSource,
+      brandVoice,
+      brandVoiceId,
+      language,
+      locale,
+    } = req.body;
 
     if (!topic || !topic.trim()) {
       return res.status(400).json({ error: "topic is required" });
     }
+
+    const verifiedUserId = req.userInfo?._id?.toString();
+    const targetLocale = (language || locale || req.headers["x-locale"] || "en").toLowerCase();
+    const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+
+    const resolvedBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+      userId: verifiedUserId,
+      brandVoice,
+      brandVoiceId,
+    });
 
     const abortController = new AbortController();
     req.on("close", () => abortController.abort());
@@ -899,8 +959,10 @@ class AIController extends Controller {
         topic: topic.trim(),
         audience: audience || "developers",
         additionalInstructions: additionalInstructions || "",
-        userId: req.userInfo?._id?.toString(),
+        userId: verifiedUserId,
+        locale: validatedLocale,
         coverSource: coverSource || "internet",
+        ...(resolvedBrandVoice !== undefined && { brandVoice: resolvedBrandVoice }),
       },
       abortController.signal
     );
@@ -1683,24 +1745,31 @@ class AIController extends Controller {
     const userId = req.userInfo?._id?.toString();
     const targetLocale = (req.body.language || req.body.locale || req.headers["x-locale"] || "en").toLowerCase();
     const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+    const abortController = new AbortController();
+    req.on("close", () => abortController.abort());
 
     try {
-      const outline = await outlineGeneratorService.generateOutline(
+      const execCtx = createExecutionContext({
+        verifiedUserId: userId,
+        locale: validatedLocale,
+        featureId: "content_studio_outline",
+        ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
+        ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
+        signal: abortController.signal,
+      });
+
+      const outlineResult = await outlineAgent.execute(
         {
           idea: ideaCheck.idea,
           contentBrief: briefCheck.brief,
           language: validatedLocale,
         },
-        {
-          userId,
-          ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
-          ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
-        }
+        execCtx
       );
 
       res.json({
         status: "success",
-        outline,
+        outline: outlineResult.data,
       });
     } catch (error) {
       console.error(`[AIController] generateContentStudioOutline error: ${formatSafeError(error)}`);
@@ -1716,7 +1785,99 @@ class AIController extends Controller {
     }
   });
 
+  /**
+   * GET /ai/v1/jobs/:jobId
+   * Returns a safe, redacted status view for an AIJob (owner or verified admin only).
+   * Never exposes internal checkpoint payloads, prompts, tokens, or secrets.
+   */
+  getWorkflowJobStatus = asyncHandler(async (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidObjectId(jobId)) {
+      return res.status(400).json({ error: "Invalid jobId format" });
+    }
+    const job = await AIJob.findById(jobId);
+    if (!job) {
+      return res.status(404).json({ error: "Workflow job not found" });
+    }
+    const verifiedUserId = req.userInfo._id.toString();
+    const isOwner = job.user && job.user.toString() === verifiedUserId;
+    if (!isOwner && !isAdminUser(req.userInfo)) {
+      return res.status(403).json({ error: "Access denied. You do not own this workflow job." });
+    }
+    return res.json({
+      status: "success",
+      job: toSafeJobStatusView(job),
+    });
+  });
+
+  /**
+   * POST /ai/v1/jobs/:jobId/resume
+   * Atomically claims an eligible workflow job for recovery (owner or verified admin only).
+   * Never trusts client-supplied userId in request body.
+   */
+  resumeWorkflowJob = asyncHandler(async (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidObjectId(jobId)) {
+      return res.status(400).json({ error: "Invalid jobId format" });
+    }
+    const verifiedUserId = req.userInfo._id.toString();
+    try {
+      const { job } = await workflowCheckpointService.resumeJob({
+        jobId,
+        actorUserId: verifiedUserId,
+        isAdmin: isAdminUser(req.userInfo),
+        workerId: `api_resume_${verifiedUserId.slice(-6)}`,
+      });
+      return res.json({
+        status: "success",
+        job: toSafeJobStatusView(job),
+      });
+    } catch (error) {
+      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      return res.status(status).json({
+        ...(error?.code ? { code: error.code } : {}),
+        error: getSafeErrorMessage(error, "Unable to resume workflow job"),
+      });
+    }
+  });
+
+  /**
+   * POST /ai/v1/jobs/:jobId/cancel
+   * Explicitly cancels a non-terminal workflow job (owner or verified admin only).
+   */
+  cancelWorkflowJob = asyncHandler(async (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidObjectId(jobId)) {
+      return res.status(400).json({ error: "Invalid jobId format" });
+    }
+    const job = await AIJob.findById(jobId);
+    if (!job) {
+      return res.status(404).json({ error: "Workflow job not found" });
+    }
+    const verifiedUserId = req.userInfo._id.toString();
+    const isOwner = job.user && job.user.toString() === verifiedUserId;
+    if (!isOwner && !isAdminUser(req.userInfo)) {
+      return res.status(403).json({ error: "Access denied. You do not own this workflow job." });
+    }
+    try {
+      const cancelled = await workflowCheckpointService.cancelJob(jobId, "Cancelled by user");
+      return res.json({
+        status: "success",
+        job: toSafeJobStatusView(cancelled),
+      });
+    } catch (error) {
+      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      return res.status(status).json({
+        ...(error?.code ? { code: error.code } : {}),
+        error: getSafeErrorMessage(error, "Unable to cancel workflow job"),
+      });
+    }
+  });
+
   initController = () => {
+    this._router.get( `${this._rootPath}/jobs/:jobId`,          AuthMiddleware, this.getWorkflowJobStatus);
+    this._router.post(`${this._rootPath}/jobs/:jobId/resume`,   AuthMiddleware, aiTextLimiter, this.resumeWorkflowJob);
+    this._router.post(`${this._rootPath}/jobs/:jobId/cancel`,   AuthMiddleware, this.cancelWorkflowJob);
     this._router.get( `${this._rootPath}/features`,           AuthMiddleware, this.getFeatures);
     this._router.get( `${this._rootPath}/features/:id`,       AuthMiddleware, this.getFeatureById);
     this._router.post(`${this._rootPath}/planner`,            AuthMiddleware, aiTextLimiter, this.planArticle);
