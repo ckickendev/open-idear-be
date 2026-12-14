@@ -161,8 +161,8 @@ export class ProviderRegistry {
     if (!provider) {
       throw new AIError(
         `No AI provider registered with id "${id}". ` +
-          `Available providers: [${this.list().join(", ")}]. ` +
-          `Ensure GEMINI_API_KEY is configured or register() is called during application startup.`,
+        `Available providers: [${this.list().join(", ")}]. ` +
+        `Ensure GEMINI_API_KEY is configured or register() is called during application startup.`,
         "model_error",
         false
       );
