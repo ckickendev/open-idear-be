@@ -37,6 +37,7 @@ class AppServer {
   _shutdownHooks = [];
   _dbReconnectTimer = null;
   _dbListenersRegistered = false;
+  _signalsRegistered = false;
 
   constructor(controllers = [], instanceConfig = null) {
     this._instanceConfig = instanceConfig;
@@ -124,6 +125,29 @@ class AppServer {
 
     // add Vary: Origin to prevent cache poisoning
     this._app.use((req, res, next) => { res.header("Vary", "Origin"); next(); });
+
+    // Reject new non-health requests over keep-alive connections once graceful shutdown begins
+    this._app.use((req, res, next) => {
+      if (!this._isShuttingDown) return next();
+      const p = req.path || "";
+      if (
+        p === "/" ||
+        p === "/health" ||
+        p === "/api/health" ||
+        p === "/health/ready" ||
+        p === "/ping" ||
+        p === "/health/live"
+      ) {
+        return next();
+      }
+      res.setHeader("Connection", "close");
+      res.setHeader("Retry-After", "5");
+      return res.status(503).json({
+        error: "Server is shutting down. Please retry shortly.",
+        code: "SERVICE_SHUTTING_DOWN",
+        status: 503,
+      });
+    });
 
     // Rate limiting – skip local development or use relaxed limit to avoid blocking HMR/Fast Refresh
     const isDev = process.env.NODE_ENV !== "production";
@@ -235,7 +259,9 @@ class AppServer {
           autoIndex: isDev,
           serverSelectionTimeoutMS: 10000,
           socketTimeoutMS: 45000,
+          maxIdleTimeMS: 60000,
           family: 4, // Prefer IPv4 to avoid DNS getaddrinfo ENOTFOUND IPv6 timeout issues
+          minPoolSize: isDev ? 0 : 1,
           maxPoolSize: 10,
         })
         .catch((err) => {
@@ -369,6 +395,9 @@ class AppServer {
       : this._app.listen(PORT, onListening);
 
     this._server = server;
+    // Align keep-alive timeouts above Cloudflare Tunnel / Render 60s proxy idle timeouts
+    server.keepAliveTimeout = 65000;
+    server.headersTimeout = 66000;
 
     server.on("error", (err) => {
       if (err.code === "EADDRINUSE") {
@@ -381,9 +410,12 @@ class AppServer {
       process.exit(1);
     });
 
-    process.on("SIGTERM", () => this.shutdown("SIGTERM", 0));
-    process.on("SIGINT", () => this.shutdown("SIGINT", 0));
-    process.on("SIGBREAK", () => this.shutdown("SIGBREAK", 0));
+    if (!this._signalsRegistered) {
+      this._signalsRegistered = true;
+      process.on("SIGTERM", () => this.shutdown("SIGTERM", 0));
+      process.on("SIGINT", () => this.shutdown("SIGINT", 0));
+      process.on("SIGBREAK", () => this.shutdown("SIGBREAK", 0));
+    }
 
     // Nodemon restart handling (POSIX development only)
     if (process.platform !== "win32") {

@@ -58,7 +58,6 @@ class AIWorker {
       let timeoutHandle;
       const timeoutPromise = new Promise((resolve) => {
         timeoutHandle = setTimeout(resolve, timeoutMs);
-        if (timeoutHandle.unref) timeoutHandle.unref();
       });
       try {
         await Promise.race([this.activeJobPromise, timeoutPromise]);

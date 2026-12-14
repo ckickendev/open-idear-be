@@ -310,6 +310,7 @@ export class WorkflowCheckpointService {
         status: "processing",
         lockedBy: lease.workerId,
         lockToken: lease.lockToken,
+        checkpointSeq: lease.expectedSeq,
       },
       {
         $set: {
@@ -366,6 +367,7 @@ export class WorkflowCheckpointService {
         status: "processing",
         lockedBy: lease.workerId,
         lockToken: lease.lockToken,
+        checkpointSeq: lease.expectedSeq,
       },
       {
         $set: {
@@ -519,18 +521,54 @@ export class WorkflowCheckpointService {
   }
 
   /**
-   * Prunes checkpoint payloads from expired terminal jobs (`completed | failed | cancelled`).
-   * Strictly NEVER touches `status: "processing"` or jobs without an expired `expiresAt`.
+   * Releases an actively held workflow lease during graceful shutdown so
+   * interrupted jobs return to `pending` immediately (preserving the latest
+   * valid checkpoint) instead of remaining stranded until `DEFAULT_JOB_LEASE_MS`.
+   * Never marks an unfinished workflow as `completed` or `failed`.
+   */
+  public async releaseLeaseForShutdown(
+    lease: WorkerLease,
+    reason = "Interrupted by graceful server shutdown"
+  ): Promise<boolean> {
+    const updated = await this.model.findOneAndUpdate(
+      {
+        _id: lease.jobId,
+        status: "processing",
+        lockedBy: lease.workerId,
+        lockToken: lease.lockToken,
+      },
+      {
+        $set: {
+          status: "pending",
+          retryable: true,
+          error: redactSensitiveText(reason).slice(0, 240),
+          errorCode: "INTERRUPTED_BY_SHUTDOWN",
+          runAt: new Date(),
+          lockedAt: null,
+          lockedBy: null,
+          lockToken: null,
+        },
+      },
+      { returnDocument: "after" }
+    );
+    return Boolean(updated);
+  }
+
+  /**
+   * Prunes checkpoint and persisted workflowInput payloads from expired terminal
+   * jobs (`completed | failed | cancelled`).
+   * Strictly NEVER touches `status: "processing"`, `queued`, `pending`, or jobs
+   * without an expired `expiresAt`.
    */
   public async cleanupExpiredCheckpoints(now: Date = new Date()): Promise<{ modifiedCount: number }> {
     const res = await this.model.updateMany(
       {
         status: { $in: ["completed", "failed", "cancelled"] },
         expiresAt: { $ne: null, $lte: now },
-        checkpoint: { $ne: null },
+        $or: [{ checkpoint: { $ne: null } }, { workflowInput: { $ne: null } }],
       },
       {
-        $set: { checkpoint: null },
+        $set: { checkpoint: null, workflowInput: null },
       }
     );
     return { modifiedCount: res?.modifiedCount ?? 0 };

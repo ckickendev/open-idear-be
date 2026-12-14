@@ -53,6 +53,17 @@ import {
   resolveModel,
 } from "../config/models";
 import { classifyAIError } from "../execution/retryPolicy";
+const { redactSensitiveText } = require("../../utils/sanitizeError");
+
+const MAX_OUTPUT_TOKENS_CEILING = (() => {
+  const parsed = parseInt(process.env.AI_MAX_OUTPUT_TOKENS_CEILING || "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 16384;
+})();
+
+const DEFAULT_GEMINI_REQUEST_TIMEOUT_MS = (() => {
+  const parsed = parseInt(process.env.AI_PROVIDER_REQUEST_TIMEOUT_MS || "", 10);
+  return Number.isFinite(parsed) && parsed >= 5000 ? parsed : 90000;
+})();
 
 // Retry and failover governance is owned centrally by ai/execution/retryPolicy.ts.
 // GeminiProvider executes strictly 1 SDK call per invocation (zero nested retries).
@@ -96,7 +107,7 @@ export class GeminiProvider implements AIProvider {
     messages: AIMessage[],
     options: CompletionOptions = {}
   ): Promise<AICompletion> {
-    options.signal?.throwIfAborted();
+    this._throwIfAborted(options.signal);
     const modelId = resolveModel(options.model);
 
     try {
@@ -104,11 +115,15 @@ export class GeminiProvider implements AIProvider {
         this._prepareRequest(messages, options, modelId);
       const generationConfig = this._buildGenerationConfig(options);
 
-      const result = await model.generateContent({
-        contents,
-        generationConfig,
-        ...(systemInstruction ? { systemInstruction } : {}),
-      });
+      const result = await model.generateContent(
+        {
+          contents,
+          generationConfig,
+          ...(systemInstruction ? { systemInstruction } : {}),
+        },
+        { timeout: DEFAULT_GEMINI_REQUEST_TIMEOUT_MS }
+      );
+      this._throwIfAborted(options.signal);
 
       const response = result.response;
       const text = response.text();
@@ -118,7 +133,9 @@ export class GeminiProvider implements AIProvider {
         usage: this._extractUsage(response.usageMetadata),
       };
     } catch (err: any) {
-      throw err instanceof AIError ? err : this._normalizeError(err);
+      if (err instanceof AIError) throw err;
+      this._throwIfAborted(options.signal);
+      throw this._normalizeError(err);
     }
   }
 
@@ -136,7 +153,7 @@ export class GeminiProvider implements AIProvider {
     messages: AIMessage[],
     options: CompletionOptions = {}
   ): Promise<AIJSONResult<T>> {
-    options.signal?.throwIfAborted();
+    this._throwIfAborted(options.signal);
     const modelId = resolveModel(options.model || "fast");
 
     try {
@@ -149,11 +166,15 @@ export class GeminiProvider implements AIProvider {
         temperature: options.temperature ?? 0.2,
       };
 
-      const result = await model.generateContent({
-        contents,
-        generationConfig,
-        ...(systemInstruction ? { systemInstruction } : {}),
-      });
+      const result = await model.generateContent(
+        {
+          contents,
+          generationConfig,
+          ...(systemInstruction ? { systemInstruction } : {}),
+        },
+        { timeout: DEFAULT_GEMINI_REQUEST_TIMEOUT_MS }
+      );
+      this._throwIfAborted(options.signal);
 
       const response = result.response;
       const rawText = response.text();
@@ -164,7 +185,9 @@ export class GeminiProvider implements AIProvider {
         usage: this._extractUsage(response.usageMetadata),
       };
     } catch (err: any) {
-      throw err instanceof AIError ? err : this._normalizeError(err);
+      if (err instanceof AIError) throw err;
+      this._throwIfAborted(options.signal);
+      throw this._normalizeError(err);
     }
   }
 
@@ -181,7 +204,7 @@ export class GeminiProvider implements AIProvider {
     messages: AIMessage[],
     options: CompletionOptions = {}
   ): AsyncGenerator<string, TokenUsage, undefined> {
-    options.signal?.throwIfAborted();
+    this._throwIfAborted(options.signal);
     const modelId = resolveModel(options.model || "default");
 
     const { model, systemInstruction, contents } = this._prepareRequest(
@@ -193,15 +216,20 @@ export class GeminiProvider implements AIProvider {
 
     let streamResult;
     try {
-      streamResult = await model.generateContentStream({
-        contents,
-        generationConfig,
-        ...(systemInstruction ? { systemInstruction } : {}),
-      });
+      streamResult = await model.generateContentStream(
+        {
+          contents,
+          generationConfig,
+          ...(systemInstruction ? { systemInstruction } : {}),
+        },
+        { timeout: DEFAULT_GEMINI_REQUEST_TIMEOUT_MS }
+      );
       // Prevent unhandled promise rejection if stream errors during iteration
       streamResult.response.catch(() => {});
     } catch (err) {
-      throw err instanceof AIError ? err : this._normalizeError(err);
+      if (err instanceof AIError) throw err;
+      this._throwIfAborted(options.signal);
+      throw this._normalizeError(err);
     }
 
     try {
@@ -308,8 +336,12 @@ export class GeminiProvider implements AIProvider {
   private _buildGenerationConfig(options: CompletionOptions): GenerationConfig {
     const config: GenerationConfig = {};
     if (options.temperature !== undefined) config.temperature = options.temperature;
-    if (options.maxOutputTokens !== undefined)
-      config.maxOutputTokens = options.maxOutputTokens;
+    if (options.maxOutputTokens !== undefined && Number.isFinite(options.maxOutputTokens)) {
+      config.maxOutputTokens = Math.max(
+        1,
+        Math.min(Math.floor(options.maxOutputTokens), MAX_OUTPUT_TOKENS_CEILING)
+      );
+    }
     return config;
   }
 
@@ -399,14 +431,26 @@ export class GeminiProvider implements AIProvider {
   //  PRIVATE: Error normalization (delegates classification to retryPolicy.ts)
   // ──────────────────────────────────────────────────────────────────────────
 
+  private _throwIfAborted(signal?: AbortSignal): void {
+    if (signal?.aborted) {
+      throw new AIError(
+        "Request cancelled by caller.",
+        "cancelled",
+        false,
+        signal.reason
+      );
+    }
+  }
+
   private _normalizeError(err: unknown): AIError {
     if (err instanceof AIError) return err;
 
     const classified = classifyAIError(err);
     const rawMessage = err instanceof Error ? err.message : "Unknown provider error";
+    const safeMessage = redactSensitiveText(rawMessage);
 
     return new AIError(
-      rawMessage,
+      safeMessage,
       classified.code,
       classified.retryable,
       err,

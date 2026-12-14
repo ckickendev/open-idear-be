@@ -195,6 +195,10 @@ const app = new AppServer(
 
 activeAppInstance = app;
 
+// Register workflow processor graceful shutdown hook on all instances (primary & Render backup)
+const { workflowJobProcessor } = require("./ai/workflow");
+app.registerShutdownHook((timeoutMs) => workflowJobProcessor.shutdown(timeoutMs));
+
 // Start background AI metadata generation worker daemon ONLY when explicitly enabled
 const { aiWorker } = require("./services");
 if (instanceConfig.enableBackgroundWorkers) {

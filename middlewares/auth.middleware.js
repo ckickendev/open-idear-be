@@ -23,7 +23,11 @@ function _extractToken(req) {
   if (typeof cookieHeader === "string") {
     const match = cookieHeader.match(/(?:^|;\s*)(?:access_token|token)=([^;]*)/);
     if (match && match[1]) {
-      return decodeURIComponent(match[1]);
+      try {
+        return decodeURIComponent(match[1]);
+      } catch {
+        return null;
+      }
     }
   }
   return null;

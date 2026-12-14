@@ -536,7 +536,14 @@ export class ContentGenerationOrchestrator {
       });
     } catch (err) {
       if (ctx.signal?.aborted) {
-        await svc.cancelJob(lease.jobId, "Aborted during workflow execution").catch(() => { });
+        const abortCode = (ctx.signal.reason as any)?.code;
+        if (abortCode === "INTERRUPTED_BY_SHUTDOWN") {
+          await svc
+            .releaseLeaseForShutdown(lease, "Workflow interrupted by graceful server shutdown")
+            .catch(() => { });
+        } else {
+          await svc.cancelJob(lease.jobId, "Aborted during workflow execution").catch(() => { });
+        }
         throw err;
       }
       if ((err as any)?.code !== "STALE_WORKER_LEASE") {
@@ -666,7 +673,14 @@ export class ContentGenerationOrchestrator {
       });
     } catch (err) {
       if (ctx.signal?.aborted) {
-        await svc.cancelJob(lease.jobId, "Aborted during workflow execution").catch(() => { });
+        const abortCode = (ctx.signal.reason as any)?.code;
+        if (abortCode === "INTERRUPTED_BY_SHUTDOWN") {
+          await svc
+            .releaseLeaseForShutdown(lease, "Workflow interrupted by graceful server shutdown")
+            .catch(() => { });
+        } else {
+          await svc.cancelJob(lease.jobId, "Aborted during workflow execution").catch(() => { });
+        }
         throw err;
       }
       if ((err as any)?.code !== "STALE_WORKER_LEASE") {

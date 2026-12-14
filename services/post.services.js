@@ -1125,6 +1125,9 @@ class PostService extends Service {
         }
 
         const updatedPost = await Post.findByIdAndUpdate(postId, postUpdate, { returnDocument: "after" });
+        if (!updatedPost) {
+            throw new NotFoundException("Post not found");
+        }
 
         // Invalidate partitioned caches
         memoryCache.invalidate('hot_posts_');

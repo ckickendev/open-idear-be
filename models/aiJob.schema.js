@@ -188,5 +188,6 @@ const aiJobSchema = new Schema(
 aiJobSchema.index({ inputFingerprint: 1, status: 1 });
 aiJobSchema.index({ lesson: 1, capability: 1, createdAt: -1 });
 aiJobSchema.index({ status: 1, runAt: 1, createdAt: 1 });
+aiJobSchema.index({ status: 1, lockedAt: 1 });
 
 module.exports = mongoose.model("ai_job", aiJobSchema);

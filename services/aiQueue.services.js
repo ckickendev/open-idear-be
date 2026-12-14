@@ -301,7 +301,7 @@ class AIQueueService extends Service {
         { status: "processing" },
         { lockedAt: { $lt: cutoff } },
       ],
-    });
+    }).limit(50);
 
     let recovered = 0;
     for (const job of stuckJobs) {

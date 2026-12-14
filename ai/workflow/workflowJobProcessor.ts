@@ -16,6 +16,7 @@
 // =============================================================================
 
 import crypto from "crypto";
+import mongoose from "mongoose";
 import { z } from "zod";
 import {
   ContentIdeaSchema,
@@ -125,6 +126,28 @@ export class WorkflowJobProcessor {
   private readonly orchestrator: ContentGenerationOrchestrator;
   private readonly resolveBrandVoiceFn: typeof BrandVoiceService.resolveExplicitBrandVoice;
   private readonly activeControllers = new Map<string, AbortController>();
+  private readonly activeExecutions = new Map<
+    string,
+    { promise: Promise<unknown>; lease: WorkerLease }
+  >();
+  private isShuttingDown = false;
+
+  private logWorkflowEvent(
+    event: string,
+    fields: Record<string, string | number | boolean | null | undefined>
+  ): void {
+    try {
+      console.log(
+        `[AIWorkflow] ${JSON.stringify({
+          timestamp: new Date().toISOString(),
+          event,
+          ...fields,
+        })}`
+      );
+    } catch {
+      // Telemetry logging must never interrupt workflow execution
+    }
+  }
 
   constructor(deps: {
     aiJobModel?: any;
@@ -190,6 +213,16 @@ export class WorkflowJobProcessor {
     maxAttempts?: number;
     signal?: AbortSignal;
   }): Promise<{ job: any; result: ContentGenerationResult; isReplayed: boolean }> {
+    if (this.isShuttingDown) {
+      const err = new Error(
+        "Server is shutting down and not accepting new workflow jobs. Please retry shortly."
+      ) as Error & { status: number; code: string; retryAfterSeconds: number };
+      err.status = 503;
+      err.code = "SERVICE_SHUTTING_DOWN";
+      err.retryAfterSeconds = 5;
+      throw err;
+    }
+
     if (!params.verifiedUserId || typeof params.verifiedUserId !== "string") {
       const err = new Error("Verified userId is required.") as Error & { status: number; code: string };
       err.status = 401;
@@ -292,6 +325,14 @@ export class WorkflowJobProcessor {
     leaseTimeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<{ job: any; result: ContentGenerationResult }> {
+    if (this.isShuttingDown) {
+      throw new JobRecoveryError(
+        503,
+        "SERVICE_SHUTTING_DOWN",
+        "Server is shutting down and cannot resume workflow jobs right now. Please retry shortly."
+      );
+    }
+
     const existing = await this.model.findById(params.jobId);
     if (!existing) {
       throw new JobRecoveryError(404, "JOB_NOT_FOUND", `AIJob "${params.jobId}" not found.`);
@@ -362,11 +403,115 @@ export class WorkflowJobProcessor {
         // Ignore abort errors
       }
     }
+    this.logWorkflowEvent("workflow_cancel_requested", {
+      jobId: String(jobId),
+      inProcessActive: Boolean(active),
+    });
     return await this.checkpointService.cancelJob(jobId, reason);
   }
 
   public isActivelyRunningInProcess(jobId: string): boolean {
     return this.activeControllers.has(String(jobId));
+  }
+
+  public getOperationalStats(): {
+    activeCount: number;
+    activeJobIds: string[];
+    shuttingDown: boolean;
+  } {
+    return {
+      activeCount: this.activeExecutions.size,
+      activeJobIds: Array.from(this.activeExecutions.keys()),
+      shuttingDown: this.isShuttingDown,
+    };
+  }
+
+  /**
+   * Gracefully shuts down active in-process workflow executions within a bounded
+   * deadline, aborting remaining AbortControllers and releasing held MongoDB
+   * leases so interrupted jobs can be resumed immediately after restart.
+   */
+  public async shutdown(timeoutMs = 10000): Promise<{
+    abortedCount: number;
+    leasesReleased: number;
+  }> {
+    this.isShuttingDown = true;
+    const startedAt = Date.now();
+    const activeEntries = Array.from(this.activeExecutions.entries());
+
+    if (activeEntries.length === 0) {
+      return { abortedCount: 0, leasesReleased: 0 };
+    }
+
+    this.logWorkflowEvent("workflow_shutdown_started", {
+      activeCount: activeEntries.length,
+      timeoutMs,
+    });
+
+    // Abort all active in-process executions with tagged shutdown reason so
+    // interrupted workflows release their lease to `pending` (resumable)
+    // instead of transitioning to terminal `cancelled`.
+    let abortedCount = 0;
+    const shutdownReason = Object.assign(new Error("Server shutting down"), {
+      code: "INTERRUPTED_BY_SHUTDOWN",
+    });
+    for (const [jobId, controller] of this.activeControllers.entries()) {
+      try {
+        if (!controller.signal.aborted) {
+          controller.abort(shutdownReason);
+          abortedCount++;
+        }
+      } catch {
+        // Ignore abort errors
+      }
+      this.logWorkflowEvent("workflow_shutdown_abort_sent", { jobId });
+    }
+
+    // Wait boundedly for in-flight promises to unwind (keep timer ref'd until cleared in finally
+    // so Node.js never exits before lease release completes)
+    const boundedWaitMs = Math.max(50, Math.min(timeoutMs, 10000));
+    let timerHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timerHandle = setTimeout(resolve, boundedWaitMs);
+    });
+    try {
+      await Promise.race([
+        Promise.allSettled(activeEntries.map(([, entry]) => entry.promise)),
+        timeoutPromise,
+      ]);
+    } finally {
+      if (timerHandle) clearTimeout(timerHandle);
+    }
+
+    // Release any leases still held by interrupted workflows (e.g., slow provider
+    // calls that did not unwind before boundedWaitMs) while DB is available
+    let leasesReleased = 0;
+    const canTouchDb = this.model !== AIJob || mongoose.connection.readyState === 1;
+    if (canTouchDb) {
+      for (const [jobId, entry] of activeEntries) {
+        try {
+          const released = await this.checkpointService.releaseLeaseForShutdown(
+            entry.lease,
+            "Workflow interrupted by graceful server shutdown"
+          );
+          if (released) {
+            leasesReleased++;
+          }
+        } catch {
+          // Non-fatal: expired lease recovery will still reclaim if DB already closed
+        }
+        this.activeExecutions.delete(jobId);
+        this.activeControllers.delete(jobId);
+      }
+    }
+
+    this.logWorkflowEvent("workflow_shutdown_completed", {
+      abortedCount,
+      leasesReleased,
+      durationMs: Date.now() - startedAt,
+    });
+
+    return { abortedCount, leasesReleased };
   }
 
   private async runUnderLease(params: {
@@ -381,6 +526,16 @@ export class WorkflowJobProcessor {
     const { claimedJob, lease, restoredCheckpoint, input, verifiedUserId, signal } = params;
     const jobAbort = new AbortController();
     this.activeControllers.set(lease.jobId, jobAbort);
+    const startedAt = Date.now();
+    this.logWorkflowEvent(restoredCheckpoint ? "workflow_resumed" : "workflow_started", {
+      jobId: lease.jobId,
+      workerId: lease.workerId,
+      locale: input.locale,
+      restoredStage: restoredCheckpoint?.stage ?? null,
+      enableResearch: Boolean(input.enableResearch),
+      enableFactCheck: Boolean(input.enableFactCheck),
+      enableAEO: Boolean(input.enableAEO),
+    });
 
     const onExternalAbort = () => {
       if (!jobAbort.signal.aborted) {
@@ -395,7 +550,7 @@ export class WorkflowJobProcessor {
       }
     }
 
-    try {
+    const executionPromise = (async () => {
       const resolvedBrandVoice =
         params.preResolvedBrandVoice !== undefined
           ? params.preResolvedBrandVoice
@@ -441,11 +596,37 @@ export class WorkflowJobProcessor {
       );
 
       const finalJob = (await this.model.findById(lease.jobId)) ?? claimedJob;
+      this.logWorkflowEvent("workflow_completed", {
+        jobId: lease.jobId,
+        requestId: execCtx.requestId,
+        featureId: execCtx.featureId,
+        durationMs: Date.now() - startedAt,
+        hasResearch: Boolean(result.researchReport),
+        hasFactCheck: Boolean(result.factCheckReport),
+        hasAEO: Boolean(result.aeoReport),
+        reviewRequired: Boolean(result.reviewRequired),
+      });
       return { finalJob, result };
+    })();
+
+    this.activeExecutions.set(lease.jobId, { promise: executionPromise, lease });
+
+    try {
+      return await executionPromise;
+    } catch (err: any) {
+      this.logWorkflowEvent("workflow_failed", {
+        jobId: lease.jobId,
+        durationMs: Date.now() - startedAt,
+        errorCode: err?.code || "WORKFLOW_ERROR",
+        status: typeof err?.status === "number" ? err.status : err?.statusCode ?? 500,
+        aborted: jobAbort.signal.aborted,
+      });
+      throw err;
     } finally {
       if (signal) {
         signal.removeEventListener("abort", onExternalAbort);
       }
+      this.activeExecutions.delete(lease.jobId);
       this.activeControllers.delete(lease.jobId);
     }
   }

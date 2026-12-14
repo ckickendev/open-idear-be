@@ -1,7 +1,7 @@
 const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
-const { formatSafeError } = require("../utils/sanitizeError");
+const { formatSafeError, redactSensitiveText } = require("../utils/sanitizeError");
 const { AuthMiddleware, AdminMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
 const {
   AI_INPUT_LIMITS,
@@ -23,6 +23,8 @@ const {
 const { buildSearchQuery } = require("../services/imageSearch/searchQueryBuilder");
 const { CreateArticlePlanningWorkflow, CreateArticleWorkflow, ArticleTranslationWorkflow, WriterAgent, diagramAgent, PublisherOrchestrator, PublisherCoverImageService, BrandVoiceService, InternalLinkAgent, aiFeatureRegistry, ideaGeneratorService, briefGeneratorService, outlineGeneratorService, contentInventoryService } = require("../ai");
 const { outlineAgent, createExecutionContext } = require("../ai/agent");
+const { aiConcurrencyLimiter } = require("../ai/execution");
+const { providerRegistry } = require("../ai/provider");
 const {
   workflowCheckpointService,
   workflowJobProcessor,
@@ -714,7 +716,7 @@ class AIController extends Controller {
             durationMs: entry.executionTimeMs,
             cost: entry.estimatedCost,
             promptName: entry.promptName,
-            error: entry.error ? entry.error.message : null,
+            error: entry.error ? redactSensitiveText(String(entry.error.message || "")) : null,
           });
         } catch (parseErr) {
           // ignore malformed log lines
@@ -729,6 +731,46 @@ class AIController extends Controller {
     const averageDuration = totalRequests > 0 ? Math.round(totalDuration / totalRequests) : 0;
     const errorRate = totalRequests > 0 ? Number(((failedRequests / totalRequests) * 100).toFixed(1)) : 0;
 
+    // Non-fatal operational snapshot (active workflows, concurrency, provider readiness, AIJob state counts)
+    const operational = {
+      providers: [],
+      activeWorkflows: { activeCount: 0, shuttingDown: false },
+      concurrency: { globalActive: 0, byWorkload: {} },
+      jobs: null,
+    };
+    try {
+      operational.providers = providerRegistry.list();
+      const wfStats = workflowJobProcessor.getOperationalStats();
+      operational.activeWorkflows = {
+        activeCount: wfStats.activeCount,
+        shuttingDown: wfStats.shuttingDown,
+      };
+      const concSnap = aiConcurrencyLimiter.getSnapshot();
+      operational.concurrency = {
+        globalActive: concSnap.globalActive,
+        byWorkload: concSnap.byWorkload,
+      };
+      if (mongoose.connection.readyState === 1) {
+        const leaseCutoff = new Date(Date.now() - 5 * 60 * 1000);
+        const [statusAgg, expiredLeases] = await Promise.all([
+          AIJob.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]).option({
+            maxTimeMS: 3000,
+          }),
+          AIJob.countDocuments({
+            status: "processing",
+            lockedAt: { $lte: leaseCutoff },
+          }).maxTimeMS(3000),
+        ]);
+        const byStatus = {};
+        for (const row of statusAgg || []) {
+          if (row && row._id) byStatus[row._id] = row.count;
+        }
+        operational.jobs = { byStatus, expiredLeases };
+      }
+    } catch {
+      // Operational snapshot is strictly best-effort and never breaks telemetry response
+    }
+
     res.json({
       status: "success",
       data: {
@@ -742,6 +784,7 @@ class AIController extends Controller {
           averageDuration,
         },
         recentRequests: recentRequests.reverse().slice(0, 10), // return last 10 requests
+        operational,
       }
     });
   });
