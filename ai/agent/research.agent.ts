@@ -67,15 +67,19 @@ const RawResearchSynthesisSchema = z.object({
 
 export class ResearchAgent {
   public readonly name = "ResearchAgent";
-  private readonly searchProvider: WebSearchProvider;
+  private readonly explicitSearchProvider: WebSearchProvider | undefined;
   private readonly fetcher: SafeWebFetcher;
 
   constructor(deps: {
     searchProvider?: WebSearchProvider;
     fetcher?: SafeWebFetcher;
   } = {}) {
-    this.searchProvider = deps.searchProvider ?? webSearchProviderRegistry.getDefault();
+    this.explicitSearchProvider = deps.searchProvider;
     this.fetcher = deps.fetcher ?? safeWebFetcher;
+  }
+
+  private getSearchProvider(): WebSearchProvider {
+    return this.explicitSearchProvider ?? webSearchProviderRegistry.getDefault();
   }
 
   public async execute(
@@ -122,7 +126,7 @@ export class ResearchAgent {
     // 1. Search external provider (never fabricate results on unavailability)
     let searchResponse;
     try {
-      searchResponse = await this.searchProvider.search({
+      searchResponse = await this.getSearchProvider().search({
         query,
         maxResults: maxSources,
         locale: execCtx.locale,

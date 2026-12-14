@@ -57,6 +57,8 @@ export interface TopicGenerationInput {
 export interface BriefGenerationInput {
   readonly idea: ContentIdea;
   readonly contentBrief: ContentBrief;
+  /** Optional pre-approved ContentOutline (e.g. edited in Content Studio Step 3) */
+  readonly outline?: ContentOutline;
   readonly additionalInstructions?: string;
   /** Opt-in WP6.1 external web research before outlining & writing */
   readonly enableResearch?: boolean;
@@ -232,6 +234,8 @@ export class ContentGenerationOrchestrator {
         ...(input.additionalInstructions !== undefined && {
           additionalInstructions: input.additionalInstructions,
         }),
+        ...(input.enableFactCheck !== undefined && { enableFactCheck: input.enableFactCheck }),
+        ...(input.enableAEO !== undefined && { enableAEO: input.enableAEO }),
       },
       ctx
     );
@@ -377,22 +381,26 @@ export class ContentGenerationOrchestrator {
         });
       }
 
-      // Stage 1: Outline (reuse persisted outline checkpoint if already completed)
+      // Stage 1: Outline (reuse persisted outline checkpoint, or use caller-approved outline if supplied)
       let outline = stagesState.outline;
       if (!outline) {
         ctx.signal?.throwIfAborted();
-        const outlineRes = await this.outlineAgent.execute(
-          {
-            idea: input.idea,
-            contentBrief: input.contentBrief,
-            language: ctx.locale,
-          },
-          ctx
-        );
-        if (!outlineRes.success || !outlineRes.data) {
-          throw new Error("ContentGenerationOrchestrator: Outline stage failed.");
+        if (input.outline) {
+          outline = input.outline;
+        } else {
+          const outlineRes = await this.outlineAgent.execute(
+            {
+              idea: input.idea,
+              contentBrief: input.contentBrief,
+              language: ctx.locale,
+            },
+            ctx
+          );
+          if (!outlineRes.success || !outlineRes.data) {
+            throw new Error("ContentGenerationOrchestrator: Outline stage failed.");
+          }
+          outline = outlineRes.data;
         }
-        outline = outlineRes.data;
         stagesState.outline = outline;
         await svc.saveStageCheckpoint(lease, {
           workflowType: "content_generation",
@@ -503,6 +511,29 @@ export class ContentGenerationOrchestrator {
 
       // Never mark completed if cancellation occurred
       ctx.signal?.throwIfAborted();
+
+      await svc.saveStageCheckpoint(lease, {
+        workflowType: "content_generation",
+        stage: "draft_ready",
+        stages: stagesState,
+        meta,
+      });
+
+      ctx.signal?.throwIfAborted();
+      await svc.completeJob(lease);
+
+      return this.buildResult({
+        title: outline.title,
+        category: input.contentBrief.category || input.idea.category || "general",
+        keywords: input.idea.keywords ?? [],
+        intro: outline.introduction,
+        writerData,
+        outline,
+        ...(researchReport !== undefined && { researchReport }),
+        ...(factCheckReport !== undefined && { factCheckReport }),
+        ...(aeoReport !== undefined && { aeoReport }),
+        requestId: ctx.requestId,
+      });
     } catch (err) {
       if (ctx.signal?.aborted) {
         await svc.cancelJob(lease.jobId, "Aborted during workflow execution").catch(() => { });
@@ -660,6 +691,7 @@ export class ContentGenerationOrchestrator {
     plan?: PlannerOutline;
     researchReport?: ResearchReport;
     factCheckReport?: FactCheckReport;
+    aeoReport?: AEOReport;
     requestId: string;
   }): ContentGenerationResult {
     const { writerData } = params;
@@ -687,6 +719,7 @@ export class ContentGenerationOrchestrator {
         factCheckReport: params.factCheckReport,
         reviewRequired: params.factCheckReport.reviewRequired,
       }),
+      ...(params.aeoReport !== undefined && { aeoReport: params.aeoReport }),
       requestId: params.requestId,
       published: false,
     };

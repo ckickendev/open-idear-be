@@ -90,8 +90,10 @@ class HealthController extends Controller {
     }
 
     const uptimeSeconds = process.uptime();
+    const registeredAiProviders = providerRegistry.list();
+    const isAiConfigured = registeredAiProviders.length > 0;
+    const isHealthy = !isShuttingDown && isDbConnected && isPingOk;
     const isDbHealthy = isDbConnected && isPingOk;
-    const isHealthy = !isShuttingDown && isDbHealthy;
     const status = isShuttingDown
       ? "shutting_down"
       : isHealthy
@@ -115,6 +117,10 @@ class HealthController extends Controller {
         formatted: this.formatUptime(uptimeSeconds),
       },
       environment: process.env.NODE_ENV || "development",
+      ai: {
+        configured: isAiConfigured,
+        providers: registeredAiProviders,
+      },
       instance: {
         role: instanceRole,
         workersEnabled,

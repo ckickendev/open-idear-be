@@ -25,8 +25,10 @@ const { CreateArticlePlanningWorkflow, CreateArticleWorkflow, ArticleTranslation
 const { outlineAgent, createExecutionContext } = require("../ai/agent");
 const {
   workflowCheckpointService,
+  workflowJobProcessor,
   toSafeJobStatusView,
 } = require("../ai/workflow");
+const { ContentOutlineSchema } = require("../ai/content-studio/schemas");
 const { AIJob } = require("../models");
 const { ContentStructureService } = require("../ai/content/contentStructure.service");
 const { PublisherPipelineWorkflow } = require("../ai/workflow/publisherPipeline.workflow");
@@ -1619,7 +1621,8 @@ class AIController extends Controller {
       });
     } catch (error) {
       console.error(`[AIController] generateContentStudioIdeas error: ${formatSafeError(error)}`);
-      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      const rawResumeStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
+      const status = typeof rawResumeStatus === "number" && rawResumeStatus >= 400 && rawResumeStatus < 600 ? rawResumeStatus : 500;
       if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
         res.setHeader("Retry-After", String(error.retryAfterSeconds));
       }
@@ -1709,7 +1712,8 @@ class AIController extends Controller {
       });
     } catch (error) {
       console.error(`[AIController] generateContentStudioBrief error: ${formatSafeError(error)}`);
-      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      const rawResumeStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
+      const status = typeof rawResumeStatus === "number" && rawResumeStatus >= 400 && rawResumeStatus < 600 ? rawResumeStatus : 500;
       if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
         res.setHeader("Retry-After", String(error.retryAfterSeconds));
       }
@@ -1773,7 +1777,8 @@ class AIController extends Controller {
       });
     } catch (error) {
       console.error(`[AIController] generateContentStudioOutline error: ${formatSafeError(error)}`);
-      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      const rawResumeStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
+      const status = typeof rawResumeStatus === "number" && rawResumeStatus >= 400 && rawResumeStatus < 600 ? rawResumeStatus : 500;
       if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
         res.setHeader("Retry-After", String(error.retryAfterSeconds));
       }
@@ -1781,6 +1786,187 @@ class AIController extends Controller {
         ...(error?.code ? { code: error.code } : {}),
         error: getSafeErrorMessage(error, "Failed to generate content outline"),
         ...(typeof error?.retryAfterSeconds === "number" ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+      });
+    }
+  });
+
+  /**
+   * POST /ai/v1/content-studio/generate
+   * POST /api/ai/content-studio/generate
+   * Executes the checkpoint-backed Sprint 4 Content Studio pipeline via
+   * ContentGenerationOrchestrator + WorkflowJobProcessor with optional
+   * `enableResearch`, `enableFactCheck`, and `enableAEO`.
+   * Never auto-publishes (`published: false`, `requiresHumanApproval: true`).
+   */
+  generateContentStudioArticle = asyncHandler(async (req, res) => {
+    const verifiedUserId = req.userInfo?._id?.toString();
+    if (!verifiedUserId) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+
+    const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+    const {
+      idea,
+      contentBrief,
+      outline,
+      additionalInstructions,
+      enableResearch,
+      researchQuery,
+      enableFactCheck,
+      enableAEO,
+      articleId,
+      forceNew,
+    } = body;
+
+    const ideaCheck = validateAndNormalizeContentIdea(idea);
+    if (!ideaCheck.ok) {
+      return res.status(400).json({ error: ideaCheck.error });
+    }
+
+    const briefCheck = validateAndNormalizeContentBrief(
+      contentBrief,
+      ideaCheck.idea.category
+    );
+    if (!briefCheck.ok) {
+      return res.status(400).json({ error: briefCheck.error });
+    }
+
+    const boolFields = [
+      ["enableResearch", enableResearch],
+      ["enableFactCheck", enableFactCheck],
+      ["enableAEO", enableAEO],
+      ["forceNew", forceNew],
+    ];
+    for (const [fieldName, val] of boolFields) {
+      if (val !== undefined && typeof val !== "boolean") {
+        return res.status(400).json({ error: `${fieldName} must be a boolean` });
+      }
+    }
+
+    const strCheck =
+      validateOptionalString(researchQuery, "researchQuery", 400) ||
+      validateOptionalString(additionalInstructions, "additionalInstructions", AI_INPUT_LIMITS.MEDIUM_TEXT);
+    if (strCheck) {
+      return res.status(400).json({ error: strCheck });
+    }
+
+    let validatedOutline = undefined;
+    if (outline !== undefined && outline !== null) {
+      const outlineParsed = ContentOutlineSchema.safeParse(outline);
+      if (
+        !outlineParsed.success ||
+        !outlineParsed.data.title.trim() ||
+        outlineParsed.data.sections.length < 1 ||
+        outlineParsed.data.sections.length > 50
+      ) {
+        return res.status(400).json({
+          error: "outline must be a valid ContentOutline with a non-empty title and 1..50 sections",
+        });
+      }
+      validatedOutline = outlineParsed.data;
+    }
+
+    const explicitLang = body.language ?? body.locale;
+    if (
+      explicitLang !== undefined &&
+      explicitLang !== null &&
+      (typeof explicitLang !== "string" || !["en", "vi"].includes(explicitLang.toLowerCase().trim()))
+    ) {
+      return res.status(400).json({ error: 'language/locale must be "en" or "vi"' });
+    }
+    const targetLocale = String(explicitLang || req.headers["x-locale"] || "en").toLowerCase().trim();
+    const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
+
+    let verifiedArticleId = undefined;
+    if (articleId !== undefined && articleId !== null && articleId !== "") {
+      if (!isValidObjectId(articleId)) {
+        return res.status(400).json({ error: "Invalid articleId format" });
+      }
+      const existingPost = await Post.findById(articleId).select("_id author");
+      if (!existingPost) {
+        return res.status(404).json({ error: "Article not found" });
+      }
+      const isOwner = existingPost.author && existingPost.author.toString() === verifiedUserId;
+      if (!isOwner && !isAdminUser(req.userInfo)) {
+        return res.status(403).json({ error: "Forbidden: You do not own this article" });
+      }
+      verifiedArticleId = String(existingPost._id);
+    }
+
+    const abortController = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    try {
+      const resolvedBrandVoice = await BrandVoiceService.resolveExplicitBrandVoice({
+        userId: verifiedUserId,
+        brandVoice: body.brandVoice,
+        brandVoiceId: body.brandVoiceId,
+      });
+      const cleanBrandVoiceId =
+        typeof body.brandVoiceId === "string" && body.brandVoiceId.trim() && isValidObjectId(body.brandVoiceId.trim())
+          ? body.brandVoiceId.trim()
+          : undefined;
+
+      const { job, result, isReplayed } = await workflowJobProcessor.executeWorkflowJob({
+        verifiedUserId,
+        rawInput: {
+          idea: ideaCheck.idea,
+          contentBrief: briefCheck.brief,
+          ...(validatedOutline !== undefined && { outline: validatedOutline }),
+          ...(typeof additionalInstructions === "string" && additionalInstructions.trim()
+            ? { additionalInstructions: additionalInstructions.trim() }
+            : {}),
+          ...(enableResearch !== undefined && { enableResearch }),
+          ...(typeof researchQuery === "string" && researchQuery.trim()
+            ? { researchQuery: researchQuery.trim() }
+            : {}),
+          ...(enableFactCheck !== undefined && { enableFactCheck }),
+          ...(enableAEO !== undefined && { enableAEO }),
+          locale: validatedLocale,
+          ...(verifiedArticleId !== undefined && { articleId: verifiedArticleId }),
+          ...(cleanBrandVoiceId !== undefined && { brandVoiceId: cleanBrandVoiceId }),
+        },
+        ...(resolvedBrandVoice !== undefined && { resolvedBrandVoice }),
+        ...(forceNew !== undefined && { forceNew }),
+        signal: abortController.signal,
+      });
+
+      if (res.writableEnded) return;
+      return res.json({
+        status: "success",
+        jobId: String(job._id),
+        job: toSafeJobStatusView(job),
+        isReplayed,
+        data: {
+          ...result,
+          published: false,
+          requiresHumanApproval: true,
+        },
+      });
+    } catch (error) {
+      if (abortController.signal.aborted && res.writableEnded) {
+        return;
+      }
+      console.error(`[AIController] generateContentStudioArticle error: ${formatSafeError(error)}`);
+      const rawErrStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
+      const status =
+        typeof rawErrStatus === "number" && rawErrStatus >= 400 && rawErrStatus < 600
+          ? rawErrStatus
+          : 500;
+      if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
+        res.setHeader("Retry-After", String(error.retryAfterSeconds));
+      }
+      return res.status(status).json({
+        status: "error",
+        ...(error?.code ? { code: error.code } : {}),
+        error: getSafeErrorMessage(error, "Failed to generate content studio article"),
+        ...(typeof error?.retryAfterSeconds === "number"
+          ? { retryAfterSeconds: error.retryAfterSeconds }
+          : {}),
       });
     }
   });
@@ -1812,8 +1998,9 @@ class AIController extends Controller {
 
   /**
    * POST /ai/v1/jobs/:jobId/resume
-   * Atomically claims an eligible workflow job for recovery (owner or verified admin only).
-   * Never trusts client-supplied userId in request body.
+   * Verifies dispatchability BEFORE claiming the AIJob lease, then atomically
+   * claims and dispatches remaining workflow stages via WorkflowJobProcessor
+   * (owner or verified admin only; never trusts client-supplied userId).
    */
   resumeWorkflowJob = asyncHandler(async (req, res) => {
     const { jobId } = req.params;
@@ -1821,19 +2008,39 @@ class AIController extends Controller {
       return res.status(400).json({ error: "Invalid jobId format" });
     }
     const verifiedUserId = req.userInfo._id.toString();
+    const abortController = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
     try {
-      const { job } = await workflowCheckpointService.resumeJob({
+      const { job, result } = await workflowJobProcessor.resumeAndDispatchJob({
         jobId,
         actorUserId: verifiedUserId,
         isAdmin: isAdminUser(req.userInfo),
-        workerId: `api_resume_${verifiedUserId.slice(-6)}`,
+        workerId: `api_resume_${verifiedUserId.slice(-6)}_${Date.now().toString(36)}`,
+        signal: abortController.signal,
       });
+      if (res.writableEnded) return;
       return res.json({
         status: "success",
         job: toSafeJobStatusView(job),
+        data: {
+          ...result,
+          published: false,
+          requiresHumanApproval: true,
+        },
       });
     } catch (error) {
-      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      if (abortController.signal.aborted && res.writableEnded) {
+        return;
+      }
+      const rawResumeStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
+      const status = typeof rawResumeStatus === "number" && rawResumeStatus >= 400 && rawResumeStatus < 600 ? rawResumeStatus : 500;
+      if (typeof error?.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
+        res.setHeader("Retry-After", String(error.retryAfterSeconds));
+      }
       return res.status(status).json({
         ...(error?.code ? { code: error.code } : {}),
         error: getSafeErrorMessage(error, "Unable to resume workflow job"),
@@ -1843,7 +2050,7 @@ class AIController extends Controller {
 
   /**
    * POST /ai/v1/jobs/:jobId/cancel
-   * Explicitly cancels a non-terminal workflow job (owner or verified admin only).
+   * Explicitly cancels a non-terminal workflow job and aborts active in-process signal (owner or verified admin only).
    */
   cancelWorkflowJob = asyncHandler(async (req, res) => {
     const { jobId } = req.params;
@@ -1860,13 +2067,14 @@ class AIController extends Controller {
       return res.status(403).json({ error: "Access denied. You do not own this workflow job." });
     }
     try {
-      const cancelled = await workflowCheckpointService.cancelJob(jobId, "Cancelled by user");
+      const cancelled = await workflowJobProcessor.cancelJob(jobId, "Cancelled by user");
       return res.json({
         status: "success",
         job: toSafeJobStatusView(cancelled),
       });
     } catch (error) {
-      const status = typeof error?.status === "number" && error.status >= 400 && error.status < 600 ? error.status : 500;
+      const rawResumeStatus = typeof error?.status === "number" ? error.status : error?.statusCode;
+      const status = typeof rawResumeStatus === "number" && rawResumeStatus >= 400 && rawResumeStatus < 600 ? rawResumeStatus : 500;
       return res.status(status).json({
         ...(error?.code ? { code: error.code } : {}),
         error: getSafeErrorMessage(error, "Unable to cancel workflow job"),
@@ -1916,6 +2124,8 @@ class AIController extends Controller {
     this._router.post(`/api/ai/content-studio/brief`,          AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioBrief);
     this._router.post(`${this._rootPath}/content-studio/outline`, AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioOutline);
     this._router.post(`/api/ai/content-studio/outline`,          AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioOutline);
+    this._router.post(`${this._rootPath}/content-studio/generate`, AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioArticle);
+    this._router.post(`/api/ai/content-studio/generate`,          AuthMiddleware, aiContentStudioLimiter, this.generateContentStudioArticle);
     this._router.post(`${this._rootPath}/content-studio/intelligence`, AuthMiddleware, aiContentStudioLimiter, this.getContentStudioIntelligence);
     this._router.post(`/api/ai/content-studio/intelligence`,          AuthMiddleware, aiContentStudioLimiter, this.getContentStudioIntelligence);
 

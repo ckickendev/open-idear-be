@@ -98,6 +98,25 @@ if (isProduction) {
   }
 }
 
+// Single canonical AI provider bootstrap (idempotent, zero duplicate registration)
+const { providerRegistry, registerDefaultProvidersFromEnv } = require("./ai");
+try {
+  const aiBootstrap = registerDefaultProvidersFromEnv(providerRegistry);
+  if (aiBootstrap.registered.length > 0) {
+    console.log(
+      `[AI] Registered providers: [${aiBootstrap.registered.join(", ")}]` +
+        (aiBootstrap.sourceKey ? ` (env: ${aiBootstrap.sourceKey})` : "")
+    );
+  } else {
+    console.error(
+      "[AI CRITICAL] No AI providers registered at startup: GEMINI_API_KEY is missing or empty. " +
+        "AI features (planner, writer, etc.) will fail until GEMINI_API_KEY is configured."
+    );
+  }
+} catch (aiInitErr) {
+  console.error(
+    `[AI CRITICAL] Provider initialization failed at startup: ${formatSafeError(aiInitErr)}`
+  );
 const { GeminiProvider } = require("./ai");
 const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
 if (geminiApiKey) {
@@ -147,46 +166,49 @@ const {
 
 const AppServer = require("./functions/appServer");
 
-const app = new AppServer([
-  new HealthController(),
-  new UserController(),
-  new CategoryController(),
-  new CommentController(),
-  new LikeController(),
-  new PostController(),
-  new MediaController(),
-  new NotificationController(),
-  new SeriesController(),
-  new SubController(),
-  new TagController(),
-  new AuthController(),
-  new CourseController(),
-  new TopicController(),
-  new CartController(),
-  new PaymentController(),
-  new EnrollmentController(),
-  new SupportTicketController(),
-  new ContributionController(),
-  new MediaAssetController(),
-  new AIController(),
-  new AssetController(),
-  new EditorController(),
-  new PublishingController(),
-  new GrowthController(),
-  new CourseCategoryController(),
-  new SmartPublishController(),
-  new CourseIntelligenceController(),
-  new MasteryController(),
-  new AIUsageController(),
-  new ArticleController(),
-  new ReadingProgressController(),
-  new CollectionController(),
-  new ShopCategoryController(),
-  new ShopProductController(),
-  new ShopOrderController(),
-  new ShopAnalyticsController(),
-  new SearchController(),
-], instanceConfig);
+const app = new AppServer(
+  [
+    new HealthController(),
+    new UserController(),
+    new CategoryController(),
+    new CommentController(),
+    new LikeController(),
+    new PostController(),
+    new MediaController(),
+    new NotificationController(),
+    new SeriesController(),
+    new SubController(),
+    new TagController(),
+    new AuthController(),
+    new CourseController(),
+    new TopicController(),
+    new CartController(),
+    new PaymentController(),
+    new EnrollmentController(),
+    new SupportTicketController(),
+    new ContributionController(),
+    new MediaAssetController(),
+    new AIController(),
+    new AssetController(),
+    new EditorController(),
+    new PublishingController(),
+    new GrowthController(),
+    new CourseCategoryController(),
+    new SmartPublishController(),
+    new CourseIntelligenceController(),
+    new MasteryController(),
+    new AIUsageController(),
+    new ArticleController(),
+    new ReadingProgressController(),
+    new CollectionController(),
+    new ShopCategoryController(),
+    new ShopProductController(),
+    new ShopOrderController(),
+    new ShopAnalyticsController(),
+    new SearchController(),
+  ],
+  instanceConfig
+);
 
 activeAppInstance = app;
 
@@ -205,5 +227,3 @@ if (instanceConfig.enableBackgroundWorkers) {
     `[Bootstrap] Background workers disabled (INSTANCE_ROLE=${instanceConfig.role}); serving API traffic only.`
   );
 }
-
-
