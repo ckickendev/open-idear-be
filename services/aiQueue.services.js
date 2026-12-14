@@ -54,7 +54,7 @@ class AIQueueService extends Service {
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         sort: { createdAt: 1 }, // FIFO
       }
     );
@@ -103,7 +103,7 @@ class AIQueueService extends Service {
               lockToken: null,
             },
           },
-          { session, new: true }
+          { session, returnDocument: "after" }
         );
 
         if (!claimedJob) {
@@ -213,7 +213,7 @@ class AIQueueService extends Service {
                 lockToken: null,
               },
             },
-            { session, new: true }
+            { session, returnDocument: "after" }
           );
           if (!claimed) return;
 
@@ -239,7 +239,7 @@ class AIQueueService extends Service {
                 lockToken: null,
               },
             },
-            { session, new: true }
+            { session, returnDocument: "after" }
           );
           if (!claimed) return;
 
@@ -283,7 +283,7 @@ class AIQueueService extends Service {
           lockToken: null,
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     return Boolean(released);

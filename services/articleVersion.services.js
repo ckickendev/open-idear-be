@@ -305,7 +305,7 @@ class ArticleVersionService {
     return await PostTranslation.findOneAndUpdate(
       { postId: post._id, locale: targetLocale },
       { $set: translationSet },
-      { new: true }
+      { returnDocument: "after" }
     );
   }
 

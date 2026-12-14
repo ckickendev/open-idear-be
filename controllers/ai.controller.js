@@ -1196,7 +1196,7 @@ class AIController extends Controller {
             publishedAt: null,
           },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
     } catch (persistErr) {
       await ArticleVersion.findByIdAndDelete(initialVersion._id).catch(() => {});

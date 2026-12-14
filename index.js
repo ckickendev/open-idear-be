@@ -47,12 +47,12 @@ const aiBootstrap = registerDefaultProvidersFromEnv(providerRegistry);
 if (aiBootstrap.registered.length > 0) {
   console.log(
     `[AI] Registered providers: [${aiBootstrap.registered.join(", ")}]` +
-      (aiBootstrap.sourceKey ? ` (env: ${aiBootstrap.sourceKey})` : "")
+    (aiBootstrap.sourceKey ? ` (env: ${aiBootstrap.sourceKey})` : "")
   );
 } else {
   console.error(
     "[AI CRITICAL] No AI providers registered at startup: GEMINI_API_KEY is missing or empty. " +
-      "AI features (planner, writer, etc.) will fail until GEMINI_API_KEY is configured."
+    "AI features (planner, writer, etc.) will fail until GEMINI_API_KEY is configured."
   );
 }
 
@@ -117,6 +117,10 @@ try {
   console.error(
     `[AI CRITICAL] Provider initialization failed at startup: ${formatSafeError(aiInitErr)}`
   );
+const { GeminiProvider } = require("./ai");
+const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
+if (geminiApiKey) {
+  providerRegistry.register(new GeminiProvider(geminiApiKey));
 }
 
 const {

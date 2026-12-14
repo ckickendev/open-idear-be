@@ -102,7 +102,7 @@ class SupportTicketService extends Service {
                 update.resolvedBy = adminId;
                 update.resolvedAt = new Date();
             }
-            const ticket = await SupportTicket.findByIdAndUpdate(ticketId, update, { new: true })
+            const ticket = await SupportTicket.findByIdAndUpdate(ticketId, update, { returnDocument: "after" })
                 .populate("user", "name username email");
             if (!ticket) throw new NotFoundException("Ticket not found");
             return ticket;
@@ -116,7 +116,7 @@ class SupportTicketService extends Service {
      * ADMIN: Soft delete ticket
      */
     deleteTicket = async (ticketId) => {
-        const ticket = await SupportTicket.findByIdAndUpdate(ticketId, { del_flag: 1 }, { new: true });
+        const ticket = await SupportTicket.findByIdAndUpdate(ticketId, { del_flag: 1 }, { returnDocument: "after" });
         if (!ticket) throw new NotFoundException("Ticket not found");
         return { success: true };
     };

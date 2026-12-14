@@ -204,7 +204,7 @@ class PaymentService extends Service {
                         gatewayResponse: transactionMeta.gatewayResponse || null,
                     },
                 },
-                { session, new: true }
+                { session, returnDocument: "after" }
             );
 
             if (!claimedPayment) {
@@ -401,7 +401,7 @@ class PaymentService extends Service {
             const updatedFailed = await Payment.findOneAndUpdate(
                 { _id: payment._id, status: "pending" },
                 { $set: { status: "failed", gatewayResponse: webhookData } },
-                { new: true }
+                { returnDocument: "after" }
             );
             if (!updatedFailed) {
                 const current = await Payment.findById(payment._id);

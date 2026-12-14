@@ -150,7 +150,7 @@ class UserService extends Service {
     const user = await User.findByIdAndUpdate(
       userId,
       { $set: updates },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
     if (!user) {
       throw new NotFoundException("User not found");
@@ -201,13 +201,13 @@ class UserService extends Service {
     }
   }
   async deleteUser(userId) {
-    const user = await User.findByIdAndUpdate(userId, { del_flag: 1 }, { new: true });
+    const user = await User.findByIdAndUpdate(userId, { del_flag: 1 }, { returnDocument: "after" });
     if (!user) throw new NotFoundException("User not found");
     return user;
   }
 
   async restoreUser(userId) {
-    const user = await User.findByIdAndUpdate(userId, { del_flag: 0 }, { new: true });
+    const user = await User.findByIdAndUpdate(userId, { del_flag: 0 }, { returnDocument: "after" });
     if (!user) throw new NotFoundException("User not found");
     return user;
   }

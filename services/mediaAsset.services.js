@@ -544,7 +544,7 @@ class MediaAssetService extends Service {
     const media = await MediaAsset.findOneAndUpdate(
       { _id: mediaId, user: userId, del_flag: 0 },
       updateObj,
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!media) throw new Error("Media not found or access denied");
@@ -566,7 +566,7 @@ class MediaAssetService extends Service {
           },
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!media) throw new Error("Media not found or access denied");
@@ -759,7 +759,7 @@ class MediaAssetService extends Service {
     const media = await MediaAsset.findOneAndUpdate(
       { _id: mediaId, user: userId, del_flag: 0 },
       { $set: { del_flag: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!media) throw new Error("Media not found");
 

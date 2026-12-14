@@ -168,7 +168,7 @@ class CourseService extends Service {
             restUpdateData.topics = topicIds;
         }
 
-        const course = await Course.findByIdAndUpdate(id, restUpdateData, { new: true })
+        const course = await Course.findByIdAndUpdate(id, restUpdateData, { returnDocument: 'after' })
             .populate('thumbnail', 'url')
             .populate('topics', 'name slug');
 
@@ -188,7 +188,7 @@ class CourseService extends Service {
 
     async updateThumbnailCourse(id, media, userId) {
         await this.verifyOwnership(id, userId);
-        return Course.findByIdAndUpdate(id, { thumbnail: media }, { new: true }).populate('thumbnail', 'url');
+        return Course.findByIdAndUpdate(id, { thumbnail: media }, { returnDocument: 'after' }).populate('thumbnail', 'url');
     }
 
     async addChapter(courseId, chapterData, userId) {
@@ -212,7 +212,7 @@ class CourseService extends Service {
 
     async updateChapter(chapterId, updateData, userId) {
         const chapter = await this.verifyChapterOwnership(chapterId, userId);
-        return Chapter.findByIdAndUpdate(chapterId, updateData, { new: true });
+        return Chapter.findByIdAndUpdate(chapterId, updateData, { returnDocument: 'after' });
     }
 
     async deleteChapter(chapterId, userId) {
@@ -228,7 +228,7 @@ class CourseService extends Service {
 
         // Cascade soft delete to all lessons in this chapter
         await Promise.all([
-            Chapter.findByIdAndUpdate(chapterId, { del_flag: 1 }, { new: true }),
+            Chapter.findByIdAndUpdate(chapterId, { del_flag: 1 }, { returnDocument: 'after' }),
             Lesson.updateMany({ chapter: chapterId }, { del_flag: 1, $unset: { media: 1 } }),
             Course.findByIdAndUpdate(chapter.course, { $pull: { chapters: chapterId } }),
         ]);
@@ -279,7 +279,7 @@ class CourseService extends Service {
             return Lesson.findByIdAndUpdate(
                 lessonId,
                 { ...updateData, $unset: { media: 1 }, $set: { suggestedVideoChapters: [] } },
-                { new: true }
+                { returnDocument: 'after' }
             ).populate('media', 'url type cloudflareId bunnyVideoId bunnyLibraryId provider status thumbnail duration');
         }
 
@@ -288,7 +288,7 @@ class CourseService extends Service {
             await this._deleteMediaAsset(lesson.media);
         }
 
-        return Lesson.findByIdAndUpdate(lessonId, updateData, { new: true }).populate('media', 'url type cloudflareId bunnyVideoId bunnyLibraryId provider status thumbnail duration');
+        return Lesson.findByIdAndUpdate(lessonId, updateData, { returnDocument: 'after' }).populate('media', 'url type cloudflareId bunnyVideoId bunnyLibraryId provider status thumbnail duration');
     }
 
     async moveLesson(lessonId, sourceChapterId, targetChapterId, userId) {
@@ -306,7 +306,7 @@ class CourseService extends Service {
         });
 
         // Update lesson's chapter reference
-        return Lesson.findByIdAndUpdate(lessonId, { chapter: targetChapterId }, { new: true });
+        return Lesson.findByIdAndUpdate(lessonId, { chapter: targetChapterId }, { returnDocument: 'after' });
     }
 
     /**
@@ -325,7 +325,7 @@ class CourseService extends Service {
                 $unset: { media: 1 },
                 $set: { suggestedVideoChapters: [] }
             },
-            { new: true }
+            { returnDocument: 'after' }
         ).populate('media', 'url type cloudflareId bunnyVideoId bunnyLibraryId provider status thumbnail duration');
 
         return updated;
@@ -340,7 +340,7 @@ class CourseService extends Service {
         }
 
         await Promise.all([
-            Lesson.findByIdAndUpdate(lessonId, { del_flag: 1, $unset: { media: 1 } }, { new: true }),
+            Lesson.findByIdAndUpdate(lessonId, { del_flag: 1, $unset: { media: 1 } }, { returnDocument: 'after' }),
             Chapter.findByIdAndUpdate(lesson.chapter, { $pull: { lessons: lessonId } }),
         ]);
 
@@ -624,14 +624,14 @@ class CourseService extends Service {
 
     async deleteCourse(courseId, userId) {
         await this.verifyOwnership(courseId, userId);
-        const course = await Course.findByIdAndUpdate(courseId, { del_flag: 1 }, { new: true });
+        const course = await Course.findByIdAndUpdate(courseId, { del_flag: 1 }, { returnDocument: 'after' });
         if (!course) throw new NotFoundException("Course not found");
         return course;
     }
 
     async restoreCourse(courseId, userId) {
         await this.verifyOwnership(courseId, userId);
-        const course = await Course.findByIdAndUpdate(courseId, { del_flag: 0 }, { new: true });
+        const course = await Course.findByIdAndUpdate(courseId, { del_flag: 0 }, { returnDocument: 'after' });
         if (!course) throw new NotFoundException("Course not found");
         return course;
     }
@@ -778,7 +778,7 @@ class CourseService extends Service {
         const course = await Course.findByIdAndUpdate(
             courseId,
             { status: 'draft' },
-            { new: true }
+            { returnDocument: 'after' }
         );
         if (!course) throw new NotFoundException("Course not found");
         return course;

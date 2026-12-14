@@ -116,7 +116,7 @@ class MediaFolderService extends Service {
     const folder = await MediaFolder.findOneAndUpdate(
       { _id: folderId, user: userId, del_flag: 0 },
       { $set: sanitized },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!folder) throw new Error("Folder not found or access denied");

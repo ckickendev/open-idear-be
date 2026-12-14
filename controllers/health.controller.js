@@ -93,15 +93,14 @@ class HealthController extends Controller {
     const registeredAiProviders = providerRegistry.list();
     const isAiConfigured = registeredAiProviders.length > 0;
     const isHealthy = !isShuttingDown && isDbConnected && isPingOk;
+    const isDbHealthy = isDbConnected && isPingOk;
     const status = isShuttingDown
       ? "shutting_down"
       : isHealthy
         ? "healthy"
         : "degraded";
-    const mem = process.memoryUsage();
     const registeredAiProviders = providerRegistry.list();
     const isAiConfigured = registeredAiProviders.length > 0;
-
 
     const payload = {
       status,
@@ -125,13 +124,14 @@ class HealthController extends Controller {
       instance: {
         role: instanceRole,
         workersEnabled,
+      },
       ai: {
         configured: isAiConfigured,
         providers: registeredAiProviders,
       },
       database: {
         status: dbStatus,
-        connected: isDbConnected && isPingOk,
+        connected: isDbHealthy,
         readyState,
         ...(isProd ? {} : { name: mongoose.connection.name || null }),
         pingMs: dbPingMs,
@@ -461,13 +461,8 @@ class HealthController extends Controller {
     const statusCode = data.status === "healthy" ? 200 : 503;
 
     // Check if request prefers HTML (e.g. browser address bar)
-    const acceptsHtml =
-      req.headers.accept && req.headers.accept.includes("text/html");
-    const wantsJson =
-      req.query.format === "json" ||
-      (req.headers.accept &&
-        req.headers.accept.includes("application/json") &&
-        !acceptsHtml);
+    const acceptsHtml = Boolean(req.headers.accept?.includes("text/html"));
+    const wantsJson = req.query.format === "json";
 
     if (acceptsHtml && !wantsJson) {
       res.setHeader(

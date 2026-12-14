@@ -195,7 +195,7 @@ export class WorkflowCheckpointService {
         },
         $inc: { attempts: 1 },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!claimed) {
@@ -265,7 +265,7 @@ export class WorkflowCheckpointService {
         checkpointSeq: lease.expectedSeq,
       },
       { $set: updateSet },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updated) {
@@ -324,7 +324,7 @@ export class WorkflowCheckpointService {
           ...(outputReference ? { outputReference } : {}),
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updated) {
@@ -380,7 +380,7 @@ export class WorkflowCheckpointService {
           ...(expiresAt ? { expiresAt } : {}),
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updated) {
@@ -421,7 +421,7 @@ export class WorkflowCheckpointService {
           expiresAt,
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updated) {
@@ -495,7 +495,7 @@ export class WorkflowCheckpointService {
         },
         $inc: { attempts: 1 },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!claimed) {

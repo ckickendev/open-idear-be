@@ -34,7 +34,7 @@ class CourseCategoryService extends Service {
     const category = await CourseCategory.findByIdAndUpdate(
       id,
       updateData,
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!category) {
       throw new NotFoundException("Course category not found");
@@ -46,7 +46,7 @@ class CourseCategoryService extends Service {
     const category = await CourseCategory.findByIdAndUpdate(
       id,
       { del_flag: 1 },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!category) {
       throw new NotFoundException("Course category not found");

@@ -190,7 +190,7 @@ async function migratePostTranslations() {
         await PostTranslation.findOneAndUpdate(
           { postId: translationDoc.postId, locale: translationDoc.locale },
           { $setOnInsert: translationDoc },
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: "after" }
         );
 
         // Update parent Post with defaultLocale and availableLocales
