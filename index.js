@@ -42,6 +42,19 @@ const prodAdditionalRequiredEnvVars = [
 const requiredEnvVars = isProduction
   ? [...coreRequiredEnvVars, ...prodAdditionalRequiredEnvVars]
   : coreRequiredEnvVars;
+const { providerRegistry, registerDefaultProvidersFromEnv } = require("./ai");
+const aiBootstrap = registerDefaultProvidersFromEnv(providerRegistry);
+if (aiBootstrap.registered.length > 0) {
+  console.log(
+    `[AI] Registered providers: [${aiBootstrap.registered.join(", ")}]` +
+      (aiBootstrap.sourceKey ? ` (env: ${aiBootstrap.sourceKey})` : "")
+  );
+} else {
+  console.error(
+    "[AI CRITICAL] No AI providers registered at startup: GEMINI_API_KEY is missing or empty. " +
+      "AI features (planner, writer, etc.) will fail until GEMINI_API_KEY is configured."
+  );
+}
 
 const missingEnv = requiredEnvVars.filter((v) => !process.env[v] || !String(process.env[v]).trim());
 if (missingEnv.length > 0) {

@@ -98,6 +98,10 @@ class HealthController extends Controller {
       : isHealthy
         ? "healthy"
         : "degraded";
+    const mem = process.memoryUsage();
+    const registeredAiProviders = providerRegistry.list();
+    const isAiConfigured = registeredAiProviders.length > 0;
+
 
     const payload = {
       status,
@@ -121,6 +125,9 @@ class HealthController extends Controller {
       instance: {
         role: instanceRole,
         workersEnabled,
+      ai: {
+        configured: isAiConfigured,
+        providers: registeredAiProviders,
       },
       database: {
         status: dbStatus,
