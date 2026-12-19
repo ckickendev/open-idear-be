@@ -1868,6 +1868,7 @@ class AIController extends Controller {
       enableAEO,
       articleId,
       forceNew,
+      async: isAsyncMode,
     } = body;
 
     const ideaCheck = validateAndNormalizeContentIdea(idea);
@@ -1888,6 +1889,7 @@ class AIController extends Controller {
       ["enableFactCheck", enableFactCheck],
       ["enableAEO", enableAEO],
       ["forceNew", forceNew],
+      ["async", isAsyncMode],
     ];
     for (const [fieldName, val] of boolFields) {
       if (val !== undefined && typeof val !== "boolean") {
@@ -1963,25 +1965,58 @@ class AIController extends Controller {
           ? body.brandVoiceId.trim()
           : undefined;
 
+      const rawInput = {
+        idea: ideaCheck.idea,
+        contentBrief: briefCheck.brief,
+        ...(validatedOutline !== undefined && { outline: validatedOutline }),
+        ...(typeof additionalInstructions === "string" && additionalInstructions.trim()
+          ? { additionalInstructions: additionalInstructions.trim() }
+          : {}),
+        ...(enableResearch !== undefined && { enableResearch }),
+        ...(typeof researchQuery === "string" && researchQuery.trim()
+          ? { researchQuery: researchQuery.trim() }
+          : {}),
+        ...(enableFactCheck !== undefined && { enableFactCheck }),
+        ...(enableAEO !== undefined && { enableAEO }),
+        locale: validatedLocale,
+        ...(verifiedArticleId !== undefined && { articleId: verifiedArticleId }),
+        ...(cleanBrandVoiceId !== undefined && { brandVoiceId: cleanBrandVoiceId }),
+      };
+
+      if (isAsyncMode === true) {
+        const queued = await workflowJobProcessor.enqueueWorkflowJob({
+          verifiedUserId,
+          rawInput,
+          ...(resolvedBrandVoice !== undefined && { resolvedBrandVoice }),
+          ...(forceNew !== undefined && { forceNew }),
+        });
+
+        if (res.writableEnded) return;
+        if (queued.dispatchStatus === "completed" && queued.result) {
+          return res.json({
+            status: "success",
+            jobId: String(queued.job._id),
+            job: toSafeJobStatusView(queued.job),
+            isReplayed: queued.isReplayed,
+            data: {
+              ...queued.result,
+              published: false,
+              requiresHumanApproval: true,
+            },
+          });
+        }
+
+        return res.status(202).json({
+          status: "accepted",
+          jobId: String(queued.job._id),
+          job: toSafeJobStatusView(queued.job),
+          isReplayed: false,
+        });
+      }
+
       const { job, result, isReplayed } = await workflowJobProcessor.executeWorkflowJob({
         verifiedUserId,
-        rawInput: {
-          idea: ideaCheck.idea,
-          contentBrief: briefCheck.brief,
-          ...(validatedOutline !== undefined && { outline: validatedOutline }),
-          ...(typeof additionalInstructions === "string" && additionalInstructions.trim()
-            ? { additionalInstructions: additionalInstructions.trim() }
-            : {}),
-          ...(enableResearch !== undefined && { enableResearch }),
-          ...(typeof researchQuery === "string" && researchQuery.trim()
-            ? { researchQuery: researchQuery.trim() }
-            : {}),
-          ...(enableFactCheck !== undefined && { enableFactCheck }),
-          ...(enableAEO !== undefined && { enableAEO }),
-          locale: validatedLocale,
-          ...(verifiedArticleId !== undefined && { articleId: verifiedArticleId }),
-          ...(cleanBrandVoiceId !== undefined && { brandVoiceId: cleanBrandVoiceId }),
-        },
+        rawInput,
         ...(resolvedBrandVoice !== undefined && { resolvedBrandVoice }),
         ...(forceNew !== undefined && { forceNew }),
         signal: abortController.signal,
@@ -2042,9 +2077,23 @@ class AIController extends Controller {
     if (!isOwner && !isAdminUser(req.userInfo)) {
       return res.status(403).json({ error: "Access denied. You do not own this workflow job." });
     }
+    const completedResult =
+      job.status === "completed"
+        ? workflowJobProcessor.getCompletedJobResult(job)
+        : null;
+
     return res.json({
       status: "success",
       job: toSafeJobStatusView(job),
+      ...(completedResult
+        ? {
+            data: {
+              ...completedResult,
+              published: false,
+              requiresHumanApproval: true,
+            },
+          }
+        : {}),
     });
   });
 

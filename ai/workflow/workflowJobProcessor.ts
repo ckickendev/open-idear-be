@@ -105,6 +105,7 @@ function reconstructCompletedResult(
     html: writer.html ?? "",
     markdown,
     blocks: (writer.blocks ?? []) as unknown as ArticleBlock[],
+    wordCount: markdown.split(/\s+/).filter(Boolean).length,
     estimatedReadingTime,
     imageSuggestions: writer.imageSuggestions ?? [],
     visualSuggestions: writer.visualSuggestions ?? [],
@@ -117,7 +118,7 @@ function reconstructCompletedResult(
     ...(checkpoint.stages.aeo !== undefined && { aeoReport: checkpoint.stages.aeo }),
     requestId: checkpoint.meta.requestId,
     published: false,
-  };
+  } as ContentGenerationResult;
 }
 
 export class WorkflowJobProcessor {
@@ -307,6 +308,143 @@ export class WorkflowJobProcessor {
     });
 
     return { job: finalJob, result, isReplayed: false };
+  }
+
+  /**
+   * Reconstructs the safe client-facing ContentGenerationResult for an already
+   * completed AIJob (used by GET /ai/v1/jobs/:jobId polling).
+   */
+  public getCompletedJobResult(job: any): ContentGenerationResult | null {
+    if (!job || job.status !== "completed") {
+      return null;
+    }
+    const dispatch = this.canDispatchJob(job);
+    if (!dispatch.ok) {
+      return null;
+    }
+    const checkpoint = this.checkpointService.restoreValidatedCheckpoint(job);
+    if (!checkpoint) {
+      return null;
+    }
+    return reconstructCompletedResult(dispatch.input, checkpoint);
+  }
+
+  /**
+   * Non-blocking (202 Accepted) entry point for long-running Sprint 4 pipelines.
+   * Creates/claims the AIJob synchronously, launches execution in the background
+   * detached from HTTP socket close (immune to Cloudflare 524 / Nginx 504),
+   * and immediately returns the job handle for GET /ai/v1/jobs/:jobId polling.
+   */
+  public async enqueueWorkflowJob(params: {
+    verifiedUserId: string;
+    rawInput: unknown;
+    resolvedBrandVoice?: unknown;
+    forceNew?: boolean;
+    leaseTimeoutMs?: number;
+    maxAttempts?: number;
+  }): Promise<{
+    job: any;
+    result: ContentGenerationResult | null;
+    isReplayed: boolean;
+    dispatchStatus: "completed" | "accepted" | "processing";
+  }> {
+    if (this.isShuttingDown) {
+      const err = new Error(
+        "Server is shutting down and not accepting new workflow jobs. Please retry shortly."
+      ) as Error & { status: number; code: string; retryAfterSeconds: number };
+      err.status = 503;
+      err.code = "SERVICE_SHUTTING_DOWN";
+      err.retryAfterSeconds = 5;
+      throw err;
+    }
+
+    if (!params.verifiedUserId || typeof params.verifiedUserId !== "string") {
+      const err = new Error("Verified userId is required.") as Error & { status: number; code: string };
+      err.status = 401;
+      err.code = "UNAUTHORIZED";
+      throw err;
+    }
+
+    const parsedInput = WorkflowDispatchInputSchema.safeParse(params.rawInput);
+    if (!parsedInput.success) {
+      const issue = parsedInput.error.issues[0];
+      const err = new Error(
+        `Invalid workflow input (${issue?.path?.join(".") || "input"}): ${issue?.message || "invalid"}`
+      ) as Error & { status: number; code: string };
+      err.status = 400;
+      err.code = "VALIDATION_ERROR";
+      throw err;
+    }
+
+    const validated = parsedInput.data;
+    const fpKey = JSON.stringify({
+      ideaId: validated.idea.id,
+      ideaTitle: validated.idea.title,
+      outlineTitle: validated.outline?.title ?? "",
+      outlineSections: validated.outline?.sections.length ?? 0,
+      enableResearch: Boolean(validated.enableResearch),
+      researchQuery: validated.researchQuery ?? "",
+      enableFactCheck: Boolean(validated.enableFactCheck),
+      enableAEO: Boolean(validated.enableAEO),
+      brandVoiceId: validated.brandVoiceId ?? "",
+      articleId: validated.articleId ?? "",
+    });
+    const inputFingerprint = computeWorkflowFingerprint({
+      userId: params.verifiedUserId,
+      workflowType: "content_generation",
+      key: fpKey,
+      locale: validated.locale,
+    });
+
+    const { job, isExisting } = await this.checkpointService.createOrFindWorkflowJob({
+      userId: params.verifiedUserId,
+      workflowType: "content_generation",
+      capability: "content_studio_article",
+      inputFingerprint,
+      ...(validated.articleId !== undefined && { articleId: validated.articleId }),
+      workflowInput: validated as unknown as Record<string, unknown>,
+      ...(params.maxAttempts !== undefined && { maxAttempts: params.maxAttempts }),
+      ...(params.forceNew !== undefined && { forceNew: params.forceNew }),
+    });
+
+    if (isExisting && job.status === "completed" && !params.forceNew) {
+      const restored = this.checkpointService.restoreValidatedCheckpoint(job);
+      const replayed = restored ? reconstructCompletedResult(validated, restored) : null;
+      if (replayed) {
+        return { job, result: replayed, isReplayed: true, dispatchStatus: "completed" };
+      }
+    }
+
+    const workerId = `wf_exec_${crypto.randomBytes(4).toString("hex")}`;
+    const claimed = await this.checkpointService.claimJobForExecution(
+      String(job._id),
+      workerId,
+      undefined,
+      params.leaseTimeoutMs
+    );
+    if (!claimed) {
+      // Already actively executing under another worker lease — let caller poll it
+      return { job, result: null, isReplayed: false, dispatchStatus: "processing" };
+    }
+
+    const restoredCheckpoint = this.checkpointService.restoreValidatedCheckpoint(claimed.job);
+    // Fire-and-forget background execution tracked by activeExecutions & graceful shutdown
+    void this.runUnderLease({
+      claimedJob: claimed.job,
+      lease: claimed.lease,
+      restoredCheckpoint,
+      input: validated,
+      verifiedUserId: params.verifiedUserId,
+      ...(params.resolvedBrandVoice !== undefined && {
+        preResolvedBrandVoice: params.resolvedBrandVoice,
+      }),
+    }).catch((bgErr: any) => {
+      console.error(
+        `[WorkflowJobProcessor] Background job ${String(claimed.job._id)} failed: ${bgErr?.message || "unknown error"}`
+      );
+    });
+
+    return { job: claimed.job, result: null, isReplayed: false, dispatchStatus: "accepted" };
   }
 
   /**

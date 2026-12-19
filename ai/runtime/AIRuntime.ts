@@ -72,13 +72,18 @@ export class AIRuntime {
 
     let timeoutId: NodeJS.Timeout | undefined;
     const controller = new AbortController();
+    const onParentAbort = () => controller.abort(options.signal?.reason);
 
     if (options.signal) {
-      options.signal.addEventListener("abort", () => controller.abort());
+      if (options.signal.aborted) {
+        controller.abort(options.signal.reason);
+      } else {
+        options.signal.addEventListener("abort", onParentAbort, { once: true });
+      }
     }
 
     let timeoutTriggered = false;
-    if (options.timeoutMs) {
+    if (options.timeoutMs && !controller.signal.aborted) {
       timeoutId = setTimeout(() => {
         timeoutTriggered = true;
         controller.abort(new Error(`AIRuntime request timed out after ${options.timeoutMs}ms.`));
@@ -92,11 +97,9 @@ export class AIRuntime {
           signal: controller.signal,
         });
       });
-      if (timeoutId) clearTimeout(timeoutId);
       return result;
     } catch (err: any) {
-      if (timeoutId) clearTimeout(timeoutId);
-      if (timeoutTriggered) {
+      if (timeoutTriggered && !options.signal?.aborted) {
         throw new AIError(
           `AIRuntime request timed out after ${options.timeoutMs}ms.`,
           "timeout",
@@ -105,6 +108,11 @@ export class AIRuntime {
         );
       }
       throw err;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onParentAbort);
+      }
     }
   }
 
@@ -119,13 +127,18 @@ export class AIRuntime {
 
     let timeoutId: NodeJS.Timeout | undefined;
     const controller = new AbortController();
+    const onParentAbort = () => controller.abort(options.signal?.reason);
 
     if (options.signal) {
-      options.signal.addEventListener("abort", () => controller.abort(options.signal?.reason));
+      if (options.signal.aborted) {
+        controller.abort(options.signal.reason);
+      } else {
+        options.signal.addEventListener("abort", onParentAbort, { once: true });
+      }
     }
 
     let timeoutTriggered = false;
-    if (options.timeoutMs) {
+    if (options.timeoutMs && !controller.signal.aborted) {
       timeoutId = setTimeout(() => {
         timeoutTriggered = true;
         controller.abort(new Error(`AIRuntime request timed out after ${options.timeoutMs}ms.`));
@@ -139,11 +152,9 @@ export class AIRuntime {
           signal: controller.signal,
         });
       });
-      if (timeoutId) clearTimeout(timeoutId);
       return result;
     } catch (err: any) {
-      if (timeoutId) clearTimeout(timeoutId);
-      if (timeoutTriggered) {
+      if (timeoutTriggered && !options.signal?.aborted) {
         throw new AIError(
           `AIRuntime request timed out after ${options.timeoutMs}ms.`,
           "timeout",
@@ -152,6 +163,11 @@ export class AIRuntime {
         );
       }
       throw err;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onParentAbort);
+      }
     }
   }
 

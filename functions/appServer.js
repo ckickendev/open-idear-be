@@ -67,8 +67,11 @@ class AppServer {
     if (!cfg) throw new Error("ENV CORS not provider! (CORS_ALLOW_ORIGINS)");
 
     // comma-separated list in .env, e.g.:
-    // CORS_ALLOW_ORIGINS=https://openidear.vercel.app,https://www.openidear.vercel.app,http://localhost:3000
-    const allowed = cfg.split(",").map(s => s.trim()).filter(Boolean);
+    // CORS_ALLOW_ORIGINS=https://openidear.vercel.app,https://openidear-*-ckickendevs-projects.vercel.app,http://localhost:3000
+    const allowed = cfg
+      .split(",")
+      .map((s) => s.trim().replace(/\/+$/, ""))
+      .filter(Boolean);
 
     if (process.env.NODE_ENV === "production") {
       const insecureOrigins = allowed.filter(
@@ -84,11 +87,33 @@ class AppServer {
       }
     }
 
+    const exactOrigins = new Set();
+    const wildcardMatchers = [];
+
+    for (const entry of allowed) {
+      if (entry === "*") continue; // Never allow bare "*" with credentials: true
+      if (entry.includes("*")) {
+        // Restrict wildcard "*" to valid hostname label chars so attackers cannot spoof domains
+        const escaped = entry
+          .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+          .replace(/\*/g, "[a-zA-Z0-9-]+");
+        wildcardMatchers.push(new RegExp(`^${escaped}$`, "i"));
+      } else {
+        exactOrigins.add(entry);
+      }
+    }
+
+    const isOriginAllowed = (origin) => {
+      const normalized = String(origin || "").trim().replace(/\/+$/, "");
+      if (exactOrigins.has(normalized)) return true;
+      return wildcardMatchers.some((re) => re.test(normalized));
+    };
+
     return {
       origin(origin, cb) {
         // allow non-browser clients (no Origin header)
         if (!origin) return cb(null, true);
-        if (allowed.includes(origin)) return cb(null, true);
+        if (isOriginAllowed(origin)) return cb(null, true);
         return cb(new Error(`Not allowed by CORS: ${origin}`));
       },
       credentials: true, // keep true ONLY if you use cookies/session
