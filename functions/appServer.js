@@ -395,9 +395,10 @@ class AppServer {
       : this._app.listen(PORT, onListening);
 
     this._server = server;
-    // Align keep-alive timeouts above Cloudflare Tunnel / Render 60s proxy idle timeouts
+    // Align keep-alive and request timeouts for long-running multi-stage AI pipelines
     server.keepAliveTimeout = 65000;
     server.headersTimeout = 66000;
+    server.requestTimeout = 360000;
 
     server.on("error", (err) => {
       if (err.code === "EADDRINUSE") {

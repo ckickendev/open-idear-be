@@ -816,6 +816,9 @@ const ARTICLE_HTML_SANITIZE_OPTIONS = {
       "loading",
       "decoding",
       "data-media-id",
+      "data-attribution-url",
+      "data-provider",
+      "data-caption",
       "data-unsafe-remove",
     ],
     ol: [...COMMON_HTML_GLOBAL_ATTRS, "start", "type", "reversed"],
@@ -881,6 +884,16 @@ const ARTICLE_HTML_SANITIZE_OPTIONS = {
         return { tagName: "img", attribs: { "data-unsafe-remove": "1" } };
       }
       nextAttribs.src = safeSrc;
+      if (attribs["data-attribution-url"] !== undefined) {
+        const safeAttribution = sanitizeSafeHtmlUrl(attribs["data-attribution-url"], {
+          allowHashAnchor: false,
+        });
+        if (safeAttribution) {
+          nextAttribs["data-attribution-url"] = safeAttribution;
+        } else {
+          delete nextAttribs["data-attribution-url"];
+        }
+      }
       return { tagName: "img", attribs: nextAttribs };
     },
     div: (_tagName, attribs) => {

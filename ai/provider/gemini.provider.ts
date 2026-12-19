@@ -62,7 +62,7 @@ const MAX_OUTPUT_TOKENS_CEILING = (() => {
 
 const DEFAULT_GEMINI_REQUEST_TIMEOUT_MS = (() => {
   const parsed = parseInt(process.env.AI_PROVIDER_REQUEST_TIMEOUT_MS || "", 10);
-  return Number.isFinite(parsed) && parsed >= 5000 ? parsed : 90000;
+  return Number.isFinite(parsed) && parsed >= 5000 ? parsed : 150000;
 })();
 
 // Retry and failover governance is owned centrally by ai/execution/retryPolicy.ts.

@@ -371,6 +371,14 @@ class AIController extends Controller {
     const feature = aiFeatureRegistry.get("article_translate");
     const workflow = new ArticleTranslationWorkflow();
     const userId = req.userInfo?._id?.toString();
+
+    const abortController = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
     const result = await workflow.execute(
       {
         sourceLocale: src,
@@ -384,6 +392,7 @@ class AIController extends Controller {
         ...(userId && { userId }),
         ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
         ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
+        signal: abortController.signal,
         context: {
           language: tgt,
           ...(userId && { userId }),

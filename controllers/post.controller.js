@@ -287,7 +287,7 @@ class PostController extends Controller {
         const { postId } = req.query;
         const { _id } = req.userInfo;
         const isMarked = await postService.markedPost(postId, _id);
-        res.status(200).json({ message: "Post created successfully", isMarked });
+        res.status(200).json({ message: "Post bookmark status updated successfully", isMarked });
     });
 
     deletePost = asyncHandler(async (req, res) => {
@@ -464,8 +464,12 @@ class PostController extends Controller {
         const post = await postService.getPostById(id);
         if (!post) return res.status(404).json({ message: "Post not found" });
 
-        await postService.updateStatusPost(id, post.published);
-        res.status(200).json({ message: "Post status updated successfully" });
+        const nextPublished =
+            typeof req.body?.published === "boolean"
+                ? req.body.published
+                : !post.published;
+        const updatedPost = await postService.updateStatusPost(id, nextPublished);
+        res.status(200).json({ message: "Post status updated successfully", post: updatedPost });
     });
 
     getLikeByUser = asyncHandler(async (req, res) => {

@@ -25,6 +25,7 @@ system: |
      - Preserve bullet lists, numbered lists, blockquotes, bold/italic formatting, and Markdown tables.
      - Preserve all Markdown image tags (![alt](url)) and their exact URLs and placement anchors untouched. Translate only the alt text if appropriate.
      - Preserve all Markdown links ([anchor](url)) and their exact URLs untouched. Translate only the anchor text if appropriate.
+     - Preserve every placeholder token such as `[[OI_KEEP_0]]`, `[[OI_KEEP_1]]`, etc. verbatim and in the exact same position. Do NOT translate, alter, renumber, wrap, or remove any `[[OI_KEEP_*]]` token.
 
   4. METADATA & SEO GENERATION:
      - "title": Localized, compelling, and professional article title (under 70 characters).
