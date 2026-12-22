@@ -1,4 +1,5 @@
 import { fallbackStrategy } from "../provider";
+import { resolveProviderIdForModel } from "../config/models";
 import { type AIMessage, type AICompletion, type AIJSONResult, type TokenUsage, AIError } from "../provider/types";
 import type { ZodSchema } from "zod";
 
@@ -91,12 +92,13 @@ export class AIRuntime {
     }
 
     try {
+      const preferredProviderId = resolveProviderIdForModel(providerOptions.model);
       const result = await fallbackStrategy.executeWithFallback(async (provider) => {
         return await provider.generate(messages, {
           ...providerOptions,
           signal: controller.signal,
         });
-      });
+      }, preferredProviderId);
       return result;
     } catch (err: any) {
       if (timeoutTriggered && !options.signal?.aborted) {
@@ -146,12 +148,13 @@ export class AIRuntime {
     }
 
     try {
+      const preferredProviderId = resolveProviderIdForModel(providerOptions.model);
       const result = await fallbackStrategy.executeWithFallback(async (provider) => {
         return await provider.generateJSON<T>(messages, {
           ...providerOptions,
           signal: controller.signal,
         });
-      });
+      }, preferredProviderId);
       return result;
     } catch (err: any) {
       if (timeoutTriggered && !options.signal?.aborted) {

@@ -259,6 +259,15 @@ class AppServer {
           this._dbReconnectTimer = null;
         }
         ConsoleLogger.success("MongoDB connected successfully");
+        // Hydrate encrypted Admin-managed AI & Media API keys from MongoDB (hot-reloads providerRegistry)
+        try {
+          const { aiCredentialsService } = require("../services/aiCredentials.service");
+          aiCredentialsService.loadFromDatabase().catch((err) => {
+            ConsoleLogger.warn(`AI credentials DB load skipped: ${err?.message || err}`);
+          });
+        } catch (err) {
+          ConsoleLogger.warn(`AI credentials service unavailable: ${err?.message || err}`);
+        }
       });
 
       mongoose.connection.on("error", (err) => {

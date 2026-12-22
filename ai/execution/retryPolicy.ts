@@ -435,6 +435,7 @@ export function classifyAIError(err: unknown): ClassifiedAIError {
     lower.includes("enotfound") ||
     lower.includes("socket hang up") ||
     lower.includes("fetch failed") ||
+    lower.includes("failed to parse stream") ||
     lower.includes("network")
   ) {
     return {

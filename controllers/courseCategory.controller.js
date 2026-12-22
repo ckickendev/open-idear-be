@@ -1,7 +1,7 @@
 const express = require("express");
 const { Controller } = require("../core");
 const { courseCategoryService } = require("../services");
-const { AuthMiddleware } = require("../middlewares/auth.middleware");
+const { AdminMiddleware } = require("../middlewares/auth.middleware");
 const asyncHandler = require("../utils/asyncHandler");
 
 class CourseCategoryController extends Controller {
@@ -65,9 +65,9 @@ class CourseCategoryController extends Controller {
 
   initController = () => {
     this._router.get(`${this._rootPath}`, this.getAll);
-    this._router.post(`${this._rootPath}/create`, AuthMiddleware, this.createCourseCategory);
-    this._router.patch(`${this._rootPath}/update/:id`, AuthMiddleware, this.updateCourseCategory);
-    this._router.delete(`${this._rootPath}/delete/:id`, AuthMiddleware, this.deleteCourseCategory);
+    this._router.post(`${this._rootPath}/create`, AdminMiddleware, this.createCourseCategory);
+    this._router.patch(`${this._rootPath}/update/:id`, AdminMiddleware, this.updateCourseCategory);
+    this._router.delete(`${this._rootPath}/delete/:id`, AdminMiddleware, this.deleteCourseCategory);
   };
 }
 

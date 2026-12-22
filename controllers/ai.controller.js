@@ -25,6 +25,7 @@ const { CreateArticlePlanningWorkflow, CreateArticleWorkflow, ArticleTranslation
 const { outlineAgent, createExecutionContext } = require("../ai/agent");
 const { aiConcurrencyLimiter } = require("../ai/execution");
 const { providerRegistry } = require("../ai/provider");
+const { getSelectableModelsStatus, validateSelectableModelId } = require("../ai/config/models");
 const {
   workflowCheckpointService,
   workflowJobProcessor,
@@ -41,6 +42,8 @@ const { imageGenerationService, ImageGenerationService } = require("../services/
 const { imageImportService } = require("../services/imageImport.service");
 const { visualClassifierService } = require("../ai/visual-intelligence/visualClassifier.service");
 const { batchVisualService } = require("../services/batchVisual.service");
+const { chartGeneratorService } = require("../services/chartGenerator.service");
+const { aiCredentialsService, isValidCredentialProvider } = require("../services/aiCredentials.service");
 const { visualAnalyticsService } = require("../services/visualAnalytics.service");
 const { Post, PostTranslation, ArticleVersion } = require("../models");
 const {
@@ -175,6 +178,11 @@ class AIController extends Controller {
     const targetLocale = (req.body.language || req.body.locale || req.headers["x-locale"] || "en").toLowerCase();
     const validatedLocale = ["en", "vi"].includes(targetLocale) ? targetLocale : "en";
 
+    const modelCheck = validateSelectableModelId(req.body.model);
+    if (!modelCheck.valid) {
+      return res.status(400).json({ error: modelCheck.error });
+    }
+
     const feature = aiFeatureRegistry.get("article_writer");
     const workflow = new CreateArticleWorkflow();
     const result = await workflow.execute({
@@ -183,6 +191,7 @@ class AIController extends Controller {
       additionalInstructions: additionalInstructions || "",
       language: validatedLocale,
     }, {
+      ...(modelCheck.modelId ? { modelOverride: modelCheck.modelId } : {}),
       ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
       ...(req.body.brandVoiceId !== undefined && { brandVoiceId: req.body.brandVoiceId }),
       context: {
@@ -264,6 +273,11 @@ class AIController extends Controller {
       res.flushHeaders();
     };
 
+    const streamModelCheck = validateSelectableModelId(req.body.model);
+    if (!streamModelCheck.valid) {
+      return res.status(400).json({ error: streamModelCheck.error });
+    }
+
     try {
       const stream = agent.executeStream({
         ...(hasOutline ? { outline } : { plan }),
@@ -273,6 +287,7 @@ class AIController extends Controller {
       }, {
         promptVersionOverride: "v2", // Force text-only markdown prompt (writer.v2.md)
         maxTokensOverride: 8192, // High token output cap for full 15-section articles
+        ...(streamModelCheck.modelId ? { modelOverride: streamModelCheck.modelId } : {}),
         signal: abortController.signal,
         userId,
         ...(req.body.brandVoice !== undefined && { brandVoice: req.body.brandVoice }),
@@ -1965,6 +1980,11 @@ class AIController extends Controller {
           ? body.brandVoiceId.trim()
           : undefined;
 
+      const studioModelCheck = validateSelectableModelId(body.model);
+      if (!studioModelCheck.valid) {
+        return res.status(400).json({ error: studioModelCheck.error });
+      }
+
       const rawInput = {
         idea: ideaCheck.idea,
         contentBrief: briefCheck.brief,
@@ -1981,6 +2001,7 @@ class AIController extends Controller {
         locale: validatedLocale,
         ...(verifiedArticleId !== undefined && { articleId: verifiedArticleId }),
         ...(cleanBrandVoiceId !== undefined && { brandVoiceId: cleanBrandVoiceId }),
+        ...(studioModelCheck.modelId !== undefined && { model: studioModelCheck.modelId }),
       };
 
       if (isAsyncMode === true) {
@@ -2183,7 +2204,100 @@ class AIController extends Controller {
     }
   });
 
+  /**
+   * GET /ai/v1/models
+   * Returns selectable content generation models with live server provider availability.
+   */
+  getSelectableModels = asyncHandler(async (_req, res) => {
+    const status = getSelectableModelsStatus();
+    res.json({
+      status: "success",
+      data: status,
+    });
+  });
+
+  /**
+   * GET /ai/v1/admin/settings/credentials
+   * Lists all AI & Media provider API key statuses (masked only — never returns plaintext keys).
+   */
+  getAdminCredentials = asyncHandler(async (_req, res) => {
+    const credentials = await aiCredentialsService.listStatus();
+    res.json({
+      status: "success",
+      data: { credentials },
+    });
+  });
+
+  /**
+   * PUT /ai/v1/admin/settings/credentials/:provider
+   * Encrypts (AES-256-GCM), persists to MongoDB, and hot-reloads the provider in memory.
+   */
+  saveAdminCredential = asyncHandler(async (req, res) => {
+    const { provider } = req.params;
+    const { apiKey } = req.body || {};
+
+    if (!isValidCredentialProvider(provider)) {
+      return res.status(400).json({ error: `Unsupported provider "${provider}".` });
+    }
+    if (typeof apiKey !== "string" || apiKey.trim().length < 8) {
+      return res.status(400).json({ error: "A valid apiKey (min 8 characters) is required." });
+    }
+
+    const saved = await aiCredentialsService.saveKey(
+      provider,
+      apiKey,
+      req.userInfo?._id?.toString()
+    );
+    res.json({
+      status: "success",
+      data: saved,
+    });
+  });
+
+  /**
+   * DELETE /ai/v1/admin/settings/credentials/:provider
+   * Removes an encrypted API key from MongoDB and unloads the live provider.
+   */
+  removeAdminCredential = asyncHandler(async (req, res) => {
+    const { provider } = req.params;
+    if (!isValidCredentialProvider(provider)) {
+      return res.status(400).json({ error: `Unsupported provider "${provider}".` });
+    }
+
+    await aiCredentialsService.removeKey(provider);
+    res.json({
+      status: "success",
+      data: { provider, removed: true },
+    });
+  });
+
+  /**
+   * POST /ai/v1/admin/settings/credentials/:provider/test
+   * Tests a supplied or currently saved API key live against the provider API.
+   */
+  testAdminCredential = asyncHandler(async (req, res) => {
+    const { provider } = req.params;
+    const { apiKey } = req.body || {};
+    if (!isValidCredentialProvider(provider)) {
+      return res.status(400).json({ error: `Unsupported provider "${provider}".` });
+    }
+
+    const result = await aiCredentialsService.testKey(
+      provider,
+      typeof apiKey === "string" ? apiKey : undefined
+    );
+    res.json({
+      status: "success",
+      data: result,
+    });
+  });
+
   initController = () => {
+    this._router.get(    `${this._rootPath}/models`,                                 AuthMiddleware, this.getSelectableModels);
+    this._router.get(    `${this._rootPath}/admin/settings/credentials`,             AdminMiddleware, this.getAdminCredentials);
+    this._router.put(    `${this._rootPath}/admin/settings/credentials/:provider`,   AdminMiddleware, this.saveAdminCredential);
+    this._router.delete( `${this._rootPath}/admin/settings/credentials/:provider`,   AdminMiddleware, this.removeAdminCredential);
+    this._router.post(   `${this._rootPath}/admin/settings/credentials/:provider/test`, AdminMiddleware, this.testAdminCredential);
     this._router.get( `${this._rootPath}/jobs/:jobId`,          AuthMiddleware, this.getWorkflowJobStatus);
     this._router.post(`${this._rootPath}/jobs/:jobId/resume`,   AuthMiddleware, aiTextLimiter, this.resumeWorkflowJob);
     this._router.post(`${this._rootPath}/jobs/:jobId/cancel`,   AuthMiddleware, this.cancelWorkflowJob);
@@ -2216,6 +2330,8 @@ class AIController extends Controller {
     this._router.post(`${this._rootPath}/images/import`,      AuthMiddleware, this.importStockImage);
     this._router.post(`/ai/images/import`,                    AuthMiddleware, this.importStockImage);
     this._router.post(`${this._rootPath}/diagram/generate`,   AuthMiddleware, aiTextLimiter, this.generateDiagram);
+    this._router.post(`${this._rootPath}/visuals/chart`,      AuthMiddleware, aiTextLimiter, this.generateVisualChart);
+    this._router.post(`/ai/visuals/chart`,                    AuthMiddleware, aiTextLimiter, this.generateVisualChart);
     this._router.get( `${this._rootPath}/telemetry`,          AdminMiddleware, this.getTelemetry);
 
     // AI Content Studio (shared ai_content_studio workload bucket across all aliases)
@@ -2347,6 +2463,35 @@ class AIController extends Controller {
     res.json({
       status: "success",
       data: recommendation,
+    });
+  });
+
+  /**
+   * POST /ai/v1/visuals/chart
+   * POST /ai/visuals/chart
+   * Generates a real editorial data chart (QuickChart.io PNG URL) from a section's content.
+   */
+  generateVisualChart = asyncHandler(async (req, res) => {
+    const { heading, sectionContent, chartType } = req.body || {};
+
+    const headingErr = validateRequiredString(heading, "heading", AI_INPUT_LIMITS.SHORT_TEXT);
+    if (headingErr) {
+      return res.status(400).json({ error: headingErr });
+    }
+    const contentErr = validateOptionalString(sectionContent, "sectionContent", AI_INPUT_LIMITS.MEDIUM_TEXT);
+    if (contentErr) {
+      return res.status(400).json({ error: contentErr });
+    }
+
+    const result = await chartGeneratorService.generateChart({
+      heading: String(heading).trim(),
+      sectionContent: sectionContent ? String(sectionContent) : "",
+      chartType: chartType ? String(chartType) : "auto",
+    });
+
+    res.json({
+      status: "success",
+      data: result,
     });
   });
 

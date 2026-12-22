@@ -31,7 +31,24 @@ const ALLOWED_IMAGE_DOMAINS = new Set([
   "img.freepik.com",
   "upload.wikimedia.org",
   "commons.wikimedia.org",
+  "api.openverse.org",
+  "images.rawpixel.com",
+  "pd.w.org",
+  "quickchart.io",
+  "imgs.search.brave.com",
 ]);
+
+const ALLOWED_IMAGE_DOMAIN_SUFFIXES = [
+  ".staticflickr.com",
+  ".wp.com",
+  ".wikimedia.org",
+];
+
+function isAllowedImageHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (ALLOWED_IMAGE_DOMAINS.has(lower)) return true;
+  return ALLOWED_IMAGE_DOMAIN_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
 
 const MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 const DOWNLOAD_TIMEOUT_MS = 15_000;
@@ -76,7 +93,7 @@ export class ImageImportService {
       if (!["http:", "https:"].includes(parsed.protocol)) {
         return { valid: false, reason: "Only http/https URLs are allowed." };
       }
-      if (!ALLOWED_IMAGE_DOMAINS.has(parsed.hostname)) {
+      if (!isAllowedImageHost(parsed.hostname)) {
         return {
           valid: false,
           reason: `Image host "${parsed.hostname}" is not in the allowed provider list.`,
@@ -95,6 +112,9 @@ export class ImageImportService {
   private async downloadBuffer(url: string): Promise<Buffer> {
     try {
       const response = await fetch(url, {
+        headers: {
+          "User-Agent": "OpenIdearApp/1.0 (https://openidear.xyz; contact@openidear.xyz)",
+        },
         signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
       });
 

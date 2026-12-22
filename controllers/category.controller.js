@@ -3,6 +3,7 @@ const { Controller } = require("../core");
 const { categorieService } = require("../services");
 const { AdminMiddleware, OptionalAuthMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
 const asyncHandler = require("../utils/asyncHandler");
+const { revalidateOnSuccess } = require("../utils/revalidateFrontend");
 
 const extractLocale = (req) => {
     const raw = req?.query?.locale || req?.headers?.["x-locale"] || req?.cookies?.["NEXT_LOCALE"] || req?.body?.locale || (req?.headers?.["accept-language"]?.toLowerCase().startsWith("vi") ? "vi" : null);
@@ -167,10 +168,10 @@ class CategoryController extends Controller {
         this._router.get(`${this._rootPath}/getCategoryBySlug/:slug`, this.getCategoryBySlug);
         this._router.get(`${this._rootPath}/getPostsByCategorySlug/:slug/:page`, this.getPostsByCategorySlug);
         this._router.get(`${this._rootPath}/getPostsInAnotherCategorySlug/:slug/:number`, this.getPostsInAnotherCategorySlug);
-        this._router.post(`${this._rootPath}/create`, AdminMiddleware, this.createCategory);
-        this._router.patch(`${this._rootPath}/update/:id`, AdminMiddleware, this.updateCategory);
-        this._router.patch(`${this._rootPath}/restore/:id`, AdminMiddleware, this.restoreCategory);
-        this._router.delete(`${this._rootPath}/delete/:id`, AdminMiddleware, this.deleteCategory);
+        this._router.post(`${this._rootPath}/create`, AdminMiddleware, revalidateOnSuccess("category"), this.createCategory);
+        this._router.patch(`${this._rootPath}/update/:id`, AdminMiddleware, revalidateOnSuccess("category"), this.updateCategory);
+        this._router.patch(`${this._rootPath}/restore/:id`, AdminMiddleware, revalidateOnSuccess("category"), this.restoreCategory);
+        this._router.delete(`${this._rootPath}/delete/:id`, AdminMiddleware, revalidateOnSuccess("category"), this.deleteCategory);
     };
 }
 

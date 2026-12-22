@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const { seriesService } = require("../services");
 const asyncHandler = require("../utils/asyncHandler");
+const { revalidateOnSuccess } = require("../utils/revalidateFrontend");
 const { AuthMiddleware } = require("../middlewares/auth.middleware");
 const { default: slugify } = require("slugify");
 
@@ -89,7 +90,7 @@ class SeriesController extends Controller {
 
     editSeries = asyncHandler(async (req, res) => {
         const { seriesId, title, description, image } = req.body;
-        const series = await seriesService.editSeries(seriesId, { title, description, image });
+        const series = await seriesService.editSeries(seriesId, { title, description, image }, req.userInfo);
         res.status(200).json({
             status: "success",
             data: series,
@@ -97,8 +98,8 @@ class SeriesController extends Controller {
     });
 
     update = asyncHandler(async (req, res) => {
-        const { _id, title, slug, description } = req.body;
-        const series = await seriesService.updateSeries(_id, title, description);
+        const { _id, title, description } = req.body;
+        const series = await seriesService.updateSeries(_id, title, description, req.userInfo);
         res.status(200).json({
             status: "success",
             series: series,
@@ -114,7 +115,7 @@ class SeriesController extends Controller {
 
     deleteSeries = asyncHandler(async (req, res) => {
         const { seriesId } = req.body;
-        await seriesService.deleteSeries(seriesId);
+        await seriesService.deleteSeries(seriesId, req.userInfo);
 
         res.status(200).json({
             status: "success",
@@ -134,7 +135,7 @@ class SeriesController extends Controller {
 
     updatePrice = asyncHandler(async (req, res) => {
         const { seriesId, price } = req.body;
-        const series = await seriesService.updatePrice(seriesId, price);
+        const series = await seriesService.updatePrice(seriesId, price, req.userInfo);
         res.status(200).json({
             status: "success",
             data: series,
@@ -149,13 +150,13 @@ class SeriesController extends Controller {
         this._router.get(`${this._rootPath}/getHotSeries`, this.getHotSeries);
         this._router.get(`${this._rootPath}/getSeriesBySlug`, this.getSeriesBySlug);
         this._router.get(`${this._rootPath}/getAnotherSeriesBySlug`, this.getAnotherSeriesBySlug);
-        this._router.post(`${this._rootPath}/create`, AuthMiddleware, this.createSeries);
-        this._router.patch(`${this._rootPath}/edit`, AuthMiddleware, this.editSeries);
-        this._router.patch(`${this._rootPath}/update`, AuthMiddleware, this.update);
+        this._router.post(`${this._rootPath}/create`, AuthMiddleware, revalidateOnSuccess("series"), this.createSeries);
+        this._router.patch(`${this._rootPath}/edit`, AuthMiddleware, revalidateOnSuccess("series"), this.editSeries);
+        this._router.patch(`${this._rootPath}/update`, AuthMiddleware, revalidateOnSuccess("series"), this.update);
         this._router.patch(`${this._rootPath}/markSeries`, AuthMiddleware, this.markSeries);
-        this._router.patch(`${this._rootPath}/updatePrice`, AuthMiddleware, this.updatePrice);
+        this._router.patch(`${this._rootPath}/updatePrice`, AuthMiddleware, revalidateOnSuccess("series"), this.updatePrice);
         this._router.post(`${this._rootPath}/enroll`, AuthMiddleware, this.enroll);
-        this._router.delete(`${this._rootPath}/delete`, AuthMiddleware, this.deleteSeries);
+        this._router.delete(`${this._rootPath}/delete`, AuthMiddleware, revalidateOnSuccess("series"), this.deleteSeries);
     };
 }
 

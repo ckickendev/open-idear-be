@@ -1,3 +1,5 @@
+const { Comment } = require("../models");
+
 // Method 4: Load More Replies (for "show more replies" functionality)
 async function loadMoreReplies(parentCommentId, skip = 0, limit = 5) {
   try {
@@ -14,7 +16,7 @@ async function loadMoreReplies(parentCommentId, skip = 0, limit = 5) {
     const formattedReplies = replies.map(reply => ({
       ...reply,
       timeAgo: getTimeAgo(reply.createdAt),
-      voteCount: reply.upvotes.length - reply.downvotes.length,
+      voteCount: reply.upvotes.length,
       level: reply.level
     }));
     
@@ -94,7 +96,7 @@ async function parseFilteredComments(postId, filters = {}) {
     return comments.map(comment => ({
       ...comment,
       timeAgo: getTimeAgo(comment.createdAt),
-      voteCount: comment.upvotes.length - comment.downvotes.length,
+      voteCount: comment.upvotes.length,
       highlighted: searchText ? comment.content.includes(searchText) : false
     }));
   } catch (error) {

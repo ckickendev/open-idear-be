@@ -88,6 +88,7 @@ function callHandler(handler, req) {
     const res = {
       statusCode: 200,
       body: null,
+      locals: {},
       status(code) {
         this.statusCode = code;
         return this;

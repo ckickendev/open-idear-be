@@ -52,6 +52,8 @@ export interface TopicGenerationInput {
   readonly enableFactCheck?: boolean;
   /** Opt-in WP6.4 deterministic AEO analysis after fact-check */
   readonly enableAEO?: boolean;
+  /** Optional user-selected writer model override (validated against server allowlist) */
+  readonly modelOverride?: string;
 }
 
 export interface BriefGenerationInput {
@@ -67,6 +69,8 @@ export interface BriefGenerationInput {
   readonly enableFactCheck?: boolean;
   /** Opt-in WP6.4 deterministic AEO analysis after fact-check */
   readonly enableAEO?: boolean;
+  /** Optional user-selected writer model override (validated against server allowlist) */
+  readonly modelOverride?: string;
 }
 
 export interface OutlineGenerationInput {
@@ -80,6 +84,8 @@ export interface OutlineGenerationInput {
   readonly enableFactCheck?: boolean;
   /** Opt-in WP6.4 deterministic AEO analysis after fact-check */
   readonly enableAEO?: boolean;
+  /** Optional user-selected writer model override (validated against server allowlist) */
+  readonly modelOverride?: string;
 }
 
 export interface ContentGenerationResult {
@@ -428,7 +434,10 @@ export class ContentGenerationOrchestrator {
             includeBlocks: true,
             includeHtml: true,
           },
-          toAgentOptions(ctx)
+          {
+            ...toAgentOptions(ctx),
+            ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
+          }
         );
         if (!writerRes.success || !writerRes.data) {
           throw new Error("ContentGenerationOrchestrator: Writer stage failed.");

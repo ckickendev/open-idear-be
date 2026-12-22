@@ -93,6 +93,7 @@ flowchart TB
 | `JWT_REFRESH_EXPIRED` | e.g. `7d` | **Identical** (e.g. `7d`) | **Mandatory in prod.** Consistent refresh token TTL. |
 | `CORS_ALLOW_ORIGINS` | Production Vercel URL(s) | **Identical** Vercel URL(s) | **Mandatory.** Exact comma-separated HTTPS origins. |
 | `ROOT_FRONTEND` | Production Vercel URL | **Identical** Vercel URL | **Mandatory in prod.** Used in auth emails and PayOS return/cancel redirects. |
+| `WEBHOOK_SECRET` | Random secret | **Identical** value | Signs `POST {ROOT_FRONTEND}/api/revalidate`. Must also be set to the same value on Vercel. `ROOT_FRONTEND` must be the final URL (no redirect). If missing, published changes wait for the page cache to expire. |
 | `BACKEND_URL` | `https://api.openidear.xyz` | `https://api.openidear.xyz` | **Mandatory in prod.** Use stable public domain `https://api.openidear.xyz` so generated URLs/callbacks never hardcode a transient instance host. |
 | `LOG_DIR` | `C:\HomeServer\applications\openidear\logs` | `/tmp/logs` *(optional)* | Persistent on Home Server; ephemeral on Render (analytics persist in MongoDB `AIUsage`). |
 | `GEMINI_API_KEY` | Production Gemini key | **Identical** Gemini key | Required for synchronous AI studio/writer/course APIs on both instances + `AIWorker` on Primary. |
@@ -107,6 +108,7 @@ flowchart TB
 | `PAYOS_CLIENT_ID` | Production client ID | **Identical** client ID | Required for checkout creation & webhook verification on both instances. |
 | `PAYOS_API_KEY` | Production API key | **Identical** API key | Never expose. |
 | `PAYOS_CHECKSUM_KEY` | Production checksum key | **Identical** checksum key | Verifies `POST /payment/payos-webhook` signatures. |
+| `ALLOW_DEMO_PAYMENT` | *(unset)* | *(unset)* | Local testing only: `true` lets demo checkout complete paid orders without money. Ignored when `NODE_ENV=production`. |
 | `ADMIN_EMAIL_ADDRESS` | Production Gmail address | **Identical** Gmail address | Sender for registration & password-reset SMTP emails. |
 | `PASSWORD` | Gmail App Password | **Identical** App Password | SMTP credential for `smtp.gmail.com:465`. |
 | `SHOP_CRON_SECRET` | Shared cron secret | **Identical** cron secret | Guards `POST /shop/orders/admin/release-expired`. |

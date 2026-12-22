@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const { notificationService } = require("../services");
 const asyncHandler = require("../utils/asyncHandler");
+const { AuthMiddleware } = require("../middlewares/auth.middleware");
 
 class NotificationController extends Controller {
     _rootPath = "/notification";
@@ -12,8 +13,8 @@ class NotificationController extends Controller {
         this.initController();
     }
 
-    getAll = asyncHandler(async (req, res) => {
-        const notifications = await notificationService.getAll();
+    getMine = asyncHandler(async (req, res) => {
+        const notifications = await notificationService.getByUser(req.userInfo._id);
         res.status(200).json({
             status: "success",
             data: notifications,
@@ -21,7 +22,7 @@ class NotificationController extends Controller {
     });
 
     initController = () => {
-        this._router.get(`${this._rootPath}`, this.getAll);
+        this._router.get(`${this._rootPath}`, AuthMiddleware, this.getMine);
     };
 }
 

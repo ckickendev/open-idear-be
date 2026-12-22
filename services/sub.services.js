@@ -2,8 +2,8 @@ const { Service } = require("../core");
 const { Sub } = require("../models");
 
 class SubService extends Service {
-    async getAll() {
-        const subs = await Sub.find({});
+    async getByUser(userId) {
+        const subs = await Sub.find({ user: userId });
         return subs;
     }
 }

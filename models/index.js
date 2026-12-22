@@ -38,6 +38,7 @@ const { ReadingProgress } = require("./readingProgress.schema");
 const { Collection } = require("./collection.schema");
 const { CollectionItem } = require("./collectionItem.schema");
 const { VisualAnalytics } = require("./visualAnalytics.schema");
+const { AICredential } = require("./aiCredential.schema");
 const PostTranslation = require("./postTranslation.schema");
 const ShopCategory = require("./shopCategory.schema");
 const ShopProduct = require("./shopProduct.schema");
@@ -77,6 +78,7 @@ module.exports = {
   MediaFolder,
   Asset,
   AIJob,
+  AICredential,
   DistributedLock,
   BrandVoice,
   LessonIntelligence,

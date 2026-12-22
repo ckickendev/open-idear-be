@@ -259,9 +259,7 @@ class CommentService extends Service {
         // Add computed fields
         {
           $addFields: {
-            voteCount: {
-              $subtract: [{ $size: "$upvotes" }, { $size: "$downvotes" }],
-            },
+            voteCount: { $size: "$upvotes" },
             replyCount: { $size: "$replies" },
             isTopLevel: { $eq: ["$parentComment", null] },
           },
@@ -336,14 +334,14 @@ class CommentService extends Service {
           const formattedReplies = directReplies.map((reply) => ({
             ...reply,
             timeAgo: this.getTimeAgo(reply.createdAt),
-            voteCount: reply.upvotes.length - reply.downvotes.length,
+            voteCount: reply.upvotes.length,
             level: 1,
           }));
 
           return {
             ...comment,
             timeAgo: this.getTimeAgo(comment.createdAt),
-            voteCount: comment.upvotes.length - comment.downvotes.length,
+            voteCount: comment.upvotes.length,
             replies: formattedReplies,
             totalReplies,
             hasMoreReplies: totalReplies > 3,

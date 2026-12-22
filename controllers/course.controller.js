@@ -2,6 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const { courseService } = require("../services");
 const asyncHandler = require("../utils/asyncHandler");
+const { revalidateOnSuccess } = require("../utils/revalidateFrontend");
 const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
 
 class CourseController extends Controller {
@@ -220,33 +221,33 @@ class CourseController extends Controller {
         this._router.get(`${this._rootPath}/reviews`, this.getCourseReviews);
         this._router.post(`${this._rootPath}/create`, AuthMiddleware, this.createCourse);
         this._router.post(`${this._rootPath}/rate`, AuthMiddleware, this.rateCourse);
-        this._router.patch(`${this._rootPath}/update`, AuthMiddleware, this.updateCourse);
+        this._router.patch(`${this._rootPath}/update`, AuthMiddleware, revalidateOnSuccess("course"), this.updateCourse);
 
         // Chapter routes
-        this._router.post(`${this._rootPath}/chapter/add`, AuthMiddleware, this.addChapter);
-        this._router.patch(`${this._rootPath}/chapter/update`, AuthMiddleware, this.updateChapter);
-        this._router.delete(`${this._rootPath}/chapter/delete`, AuthMiddleware, this.deleteChapter);
+        this._router.post(`${this._rootPath}/chapter/add`, AuthMiddleware, revalidateOnSuccess("course"), this.addChapter);
+        this._router.patch(`${this._rootPath}/chapter/update`, AuthMiddleware, revalidateOnSuccess("course"), this.updateChapter);
+        this._router.delete(`${this._rootPath}/chapter/delete`, AuthMiddleware, revalidateOnSuccess("course"), this.deleteChapter);
 
         // Lesson routes
-        this._router.post(`${this._rootPath}/lesson/add`, AuthMiddleware, this.addLesson);
-        this._router.patch(`${this._rootPath}/lesson/update`, AuthMiddleware, this.updateLesson);
-        this._router.patch(`${this._rootPath}/lesson/move`, AuthMiddleware, this.moveLesson);
-        this._router.delete(`${this._rootPath}/lesson/delete`, AuthMiddleware, this.deleteLesson);
-        this._router.delete(`${this._rootPath}/lesson/video/delete`, AuthMiddleware, this.deleteLessonVideo);
-        this._router.post(`${this._rootPath}/lesson/video/delete`, AuthMiddleware, this.deleteLessonVideo);
+        this._router.post(`${this._rootPath}/lesson/add`, AuthMiddleware, revalidateOnSuccess("course"), this.addLesson);
+        this._router.patch(`${this._rootPath}/lesson/update`, AuthMiddleware, revalidateOnSuccess("course"), this.updateLesson);
+        this._router.patch(`${this._rootPath}/lesson/move`, AuthMiddleware, revalidateOnSuccess("course"), this.moveLesson);
+        this._router.delete(`${this._rootPath}/lesson/delete`, AuthMiddleware, revalidateOnSuccess("course"), this.deleteLesson);
+        this._router.delete(`${this._rootPath}/lesson/video/delete`, AuthMiddleware, revalidateOnSuccess("course"), this.deleteLessonVideo);
+        this._router.post(`${this._rootPath}/lesson/video/delete`, AuthMiddleware, revalidateOnSuccess("course"), this.deleteLessonVideo);
 
-        this._router.patch(`${this._rootPath}/curriculum`, AuthMiddleware, this.updateCurriculum);
-        this._router.delete(`${this._rootPath}`, AuthMiddleware, this.deleteCourse);
-        this._router.patch(`${this._rootPath}/restore`, AuthMiddleware, this.restoreCourse);
+        this._router.patch(`${this._rootPath}/curriculum`, AuthMiddleware, revalidateOnSuccess("course"), this.updateCurriculum);
+        this._router.delete(`${this._rootPath}`, AuthMiddleware, revalidateOnSuccess("course"), this.deleteCourse);
+        this._router.patch(`${this._rootPath}/restore`, AuthMiddleware, revalidateOnSuccess("course"), this.restoreCourse);
         this._router.delete(`${this._rootPath}/cleanTrash`, AuthMiddleware, this.cleanTrash);
         this._router.post(`${this._rootPath}/enroll`, AuthMiddleware, this.enroll);
 
         // Builder-specific routes
         this._router.get(`${this._rootPath}/forEdit`, AuthMiddleware, this.getCourseForEdit);
-        this._router.post(`${this._rootPath}/publish`, AuthMiddleware, this.publishCourse);
-        this._router.post(`${this._rootPath}/unpublish`, AuthMiddleware, this.unpublishCourse);
-        this._router.patch(`${this._rootPath}/chapter/reorder`, AuthMiddleware, this.reorderChapters);
-        this._router.patch(`${this._rootPath}/lesson/reorder`, AuthMiddleware, this.reorderLessons);
+        this._router.post(`${this._rootPath}/publish`, AuthMiddleware, revalidateOnSuccess("course"), this.publishCourse);
+        this._router.post(`${this._rootPath}/unpublish`, AuthMiddleware, revalidateOnSuccess("course"), this.unpublishCourse);
+        this._router.patch(`${this._rootPath}/chapter/reorder`, AuthMiddleware, revalidateOnSuccess("course"), this.reorderChapters);
+        this._router.patch(`${this._rootPath}/lesson/reorder`, AuthMiddleware, revalidateOnSuccess("course"), this.reorderLessons);
     };
 }
 

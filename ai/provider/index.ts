@@ -38,8 +38,9 @@ export type {
 
 export { AIError } from "./types";
 
-// ─── Gemini implementation ────────────────────────────────────────────────────
+// ─── Providers ────────────────────────────────────────────────────────────────
 export { GeminiProvider } from "./gemini.provider";
+export { AnthropicProvider } from "./anthropic.provider";
 
 // ─── Fallback & Failover strategy ─────────────────────────────────────────────
 export { FallbackStrategy, fallbackStrategy } from "./fallback.strategy";

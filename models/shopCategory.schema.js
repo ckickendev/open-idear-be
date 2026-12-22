@@ -60,13 +60,12 @@ const shopCategorySchema = new Schema(
 );
 
 // Slug normalization pre-validate hook
-shopCategorySchema.pre("validate", function (next) {
+shopCategorySchema.pre("validate", function () {
   if (this.name && !this.slug) {
     this.slug = slugify(this.name, { lower: true, strict: true });
   } else if (this.slug) {
     this.slug = slugify(this.slug, { lower: true, strict: true });
   }
-  next();
 });
 
 // Performance & Filtering Indexes

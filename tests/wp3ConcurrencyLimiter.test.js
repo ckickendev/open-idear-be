@@ -425,9 +425,12 @@ async function run() {
       const origUserFindOne = User.findOne;
       User.findOne = () => ({ select: async () => ({ _id: uid, email: "sse@openidear.test", role: 0, activate: true }) });
 
-      // Exhaust user's ai_stream concurrency slots (default maxPerUser = 2)
-      const p1 = aiConcurrencyLimiter.acquire({ userId: uid.toString(), workload: "ai_stream" });
-      const p2 = aiConcurrencyLimiter.acquire({ userId: uid.toString(), workload: "ai_stream" });
+      // Exhaust user's ai_stream concurrency slots
+      const streamMaxPerUser = aiConcurrencyLimiter.getConfig().workloads.ai_stream.maxPerUser;
+      const heldPermits = [];
+      for (let i = 0; i < streamMaxPerUser; i++) {
+        heldPermits.push(aiConcurrencyLimiter.acquire({ userId: uid.toString(), workload: "ai_stream" }));
+      }
 
       const aiCtrl = new AIController();
       const app = express();
@@ -452,8 +455,7 @@ async function run() {
           "Must return JSON 429 before sending text/event-stream headers"
         );
       } finally {
-        p1.release();
-        p2.release();
+        for (const p of heldPermits) p.release();
         defaultRateLimitStore.reset();
         User.findOne = origUserFindOne;
         await new Promise((r) => srv.close(r));

@@ -1,6 +1,7 @@
 const express = require("express");
 const { Controller } = require("../core");
 const { commentService, postService } = require("../services");
+const mongoose = require("mongoose");
 const { Comment, Post } = require("../models"); 
 const asyncHandler = require("../utils/asyncHandler");
 const { loadMoreReplies } = require("../utils/parseComment");
@@ -120,13 +121,13 @@ class CommentController extends Controller {
   async getMoreReplies(req, res) {
     try {
       const { commentId } = req.params;
-      const { skip = 0, limit = 5 } = req.query;
+      if (!mongoose.isValidObjectId(commentId)) {
+        return res.status(400).json({ success: false, error: "Invalid comment id" });
+      }
+      const skip = Math.max(parseInt(req.query.skip, 10) || 0, 0);
+      const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 50);
 
-      const result = await loadMoreReplies(
-        commentId,
-        parseInt(skip),
-        parseInt(limit)
-      );
+      const result = await loadMoreReplies(commentId, skip, limit);
 
       res.json({
         success: true,
@@ -222,6 +223,7 @@ class CommentController extends Controller {
   initController = () => {
     this._router.get(`${this._rootPath}`, this.getAll);
     this._router.get(`${this._rootPath}/getPostComments`, this.getPostComments);
+    this._router.get(`${this._rootPath}/:commentId/replies`, this.getMoreReplies);
     this._router.post(`${this._rootPath}/createComment`, AuthMiddleware, this.createComment);
     this._router.post(`${this._rootPath}/vote/:commentId`, AuthMiddleware, this.voteComment);
     this._router.post(`${this._rootPath}/voteLike/:postId`, AuthMiddleware, this.voteLike);

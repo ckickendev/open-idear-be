@@ -59,6 +59,7 @@ export const WorkflowDispatchInputSchema = z
     locale: z.enum(["en", "vi"]).default("en"),
     articleId: z.string().regex(/^[a-fA-F0-9]{24}$/).optional(),
     brandVoiceId: z.string().regex(/^[a-fA-F0-9]{24}$/).optional(),
+    model: z.string().trim().max(80).optional(),
   })
   .strict();
 
@@ -254,6 +255,7 @@ export class WorkflowJobProcessor {
       enableAEO: Boolean(validated.enableAEO),
       brandVoiceId: validated.brandVoiceId ?? "",
       articleId: validated.articleId ?? "",
+      model: validated.model ?? "",
     });
     const inputFingerprint = computeWorkflowFingerprint({
       userId: params.verifiedUserId,
@@ -388,6 +390,7 @@ export class WorkflowJobProcessor {
       enableAEO: Boolean(validated.enableAEO),
       brandVoiceId: validated.brandVoiceId ?? "",
       articleId: validated.articleId ?? "",
+      model: validated.model ?? "",
     });
     const inputFingerprint = computeWorkflowFingerprint({
       userId: params.verifiedUserId,
@@ -722,6 +725,7 @@ export class WorkflowJobProcessor {
           ...(input.researchQuery !== undefined && { researchQuery: input.researchQuery }),
           ...(input.enableFactCheck !== undefined && { enableFactCheck: input.enableFactCheck }),
           ...(input.enableAEO !== undefined && { enableAEO: input.enableAEO }),
+          ...(input.model !== undefined && { modelOverride: input.model }),
         },
         execCtx,
         {

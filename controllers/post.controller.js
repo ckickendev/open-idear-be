@@ -1,6 +1,6 @@
 const express = require("express");
 const { Controller } = require("../core");
-const { postService, userService } = require("../services");
+const { postService, seriesService, userService } = require("../services");
 const { AuthMiddleware, LoginMiddleware, AdminMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
 
 function hasPostOwnershipOrAdmin(post, userInfo) {
@@ -16,6 +16,7 @@ function hasPostOwnershipOrAdmin(post, userInfo) {
     return { authenticated: true, authorized: isOwner || isAdmin };
 }
 const asyncHandler = require("../utils/asyncHandler");
+const { revalidateOnSuccess } = require("../utils/revalidateFrontend");
 const categoryServices = require("../services/category.services");
 const { serializePublicPost } = require("../utils/articleContract");
 
@@ -372,6 +373,10 @@ class PostController extends Controller {
             return res.status(403).json({ message: "You are not the author of this post" });
         }
 
+        if (publicInfo.series) {
+            await seriesService.assertCanAddPost(publicInfo.series, publicInfo.postId, req.userInfo);
+        }
+
         const updatedPost = await postService.publicPost(publicInfo.postId, publicInfo, locale);
 
         res.status(200).json({ message: "Post published successfully", post: updatedPost });
@@ -438,6 +443,10 @@ class PostController extends Controller {
         if (!access.authorized) {
             return res.status(403).json({ message: "You are not the author of this post" });
         }
+
+        // Draft autosaves change nothing public, so they must not clear cached pages
+        res.locals.skipRevalidation =
+            !post.published && !post.translations?.some((translation) => translation.published);
 
         // Strict field allowlist: generic update must never modify published, author, or del_flag
         const updatedPost = await postService.updatePost(postId, {
@@ -535,14 +544,14 @@ class PostController extends Controller {
         this._router.get(`${this._rootPath}/getAllPostLikeByUser/:id`, AuthMiddleware, this.getAllPostLikeByUser);
         this._router.post(`${this._rootPath}/create`, LoginMiddleware, AuthMiddleware, this.create);
         this._router.post(`${this._rootPath}/marked`, LoginMiddleware, AuthMiddleware, this.marked);
-        this._router.post(`${this._rootPath}/deletePost`, AuthMiddleware, this.deletePost);
-        this._router.post(`${this._rootPath}/restorePost`, AuthMiddleware, this.restorePost);
-        this._router.post(`${this._rootPath}/deleteForever`, AuthMiddleware, this.deletePostForever);
+        this._router.post(`${this._rootPath}/deletePost`, AuthMiddleware, revalidateOnSuccess("post"), this.deletePost);
+        this._router.post(`${this._rootPath}/restorePost`, AuthMiddleware, revalidateOnSuccess("post"), this.restorePost);
+        this._router.post(`${this._rootPath}/deleteForever`, AuthMiddleware, revalidateOnSuccess("post"), this.deletePostForever);
         this._router.post(`${this._rootPath}/cleanTrash`, AdminMiddleware, this.cleanTrash);
-        this._router.post(`${this._rootPath}/public`, AuthMiddleware, this.public);
-        this._router.patch(`${this._rootPath}/changePublicManager`, AuthMiddleware, this.changePublicManager);
-        this._router.patch(`${this._rootPath}/update`, AuthMiddleware, this.update);
-        this._router.patch(`${this._rootPath}/status/:id`, AdminMiddleware, this.updateStatus);
+        this._router.post(`${this._rootPath}/public`, AuthMiddleware, revalidateOnSuccess("post"), this.public);
+        this._router.patch(`${this._rootPath}/changePublicManager`, AuthMiddleware, revalidateOnSuccess("post"), this.changePublicManager);
+        this._router.patch(`${this._rootPath}/update`, AuthMiddleware, revalidateOnSuccess("post"), this.update);
+        this._router.patch(`${this._rootPath}/status/:id`, AdminMiddleware, revalidateOnSuccess("post"), this.updateStatus);
         this._router.patch(`${this._rootPath}/followUser`, AuthMiddleware, this.followUser);
         this._router.patch(`${this._rootPath}/markPost`, AuthMiddleware, this.markedPost);
     };

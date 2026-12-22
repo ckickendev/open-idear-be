@@ -1,11 +1,37 @@
 const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
-const { ServerException, BadRequestException, NotFoundException } = require("../exceptions");
+const { ServerException, BadRequestException, ForbiddenException, NotFoundException } = require("../exceptions");
 const { Series, Post } = require("../models");
 const { default: slugify } = require("slugify");
 const { PUBLIC_AUTHOR_SELECT } = require("../utils/articleContract");
+const { isAdminUser } = require("../middlewares/auth.middleware");
 
 class SeriesService extends Service {
+    /** Loads a series for a change, allowing only its owner or an admin. */
+    async _getEditableSeries(seriesId, user) {
+        if (!mongoose.isValidObjectId(seriesId)) {
+            throw new BadRequestException("A valid seriesId is required");
+        }
+        const series = await Series.findById(seriesId);
+        if (!series) {
+            throw new NotFoundException("Series not found");
+        }
+        const isOwner = Boolean(user?._id) && String(series.user) === String(user._id);
+        if (!isOwner && !isAdminUser(user)) {
+            throw new ForbiddenException("You are not the owner of this series");
+        }
+        return series;
+    }
+
+    /** Only the owner or an admin may add a post. Posts already in the series are left alone. */
+    async assertCanAddPost(seriesId, postId, user) {
+        const alreadyAdded =
+            mongoose.isValidObjectId(seriesId) && (await Series.exists({ _id: seriesId, posts: postId }));
+        if (!alreadyAdded) {
+            await this._getEditableSeries(seriesId, user);
+        }
+    }
+
     async getAll() {
         const series = await Series.find({ del_flag: 0 }).populate('user', PUBLIC_AUTHOR_SELECT);
         return series;
@@ -162,15 +188,12 @@ class SeriesService extends Service {
         }
     }
 
-    async updatePrice(seriesId, price) {
+    async updatePrice(seriesId, price, user) {
         if (!seriesId || price === undefined) {
             throw new BadRequestException("seriesId and price are required");
         }
+        const series = await this._getEditableSeries(seriesId, user);
         try {
-            const series = await Series.findById(seriesId);
-            if (!series) {
-                throw new NotFoundException("Series not found");
-            }
             series.price = price;
             await series.save();
             return series;
@@ -228,15 +251,12 @@ class SeriesService extends Service {
         }
     }
 
-    async editSeries(seriesId, { title, description, image }) {
+    async editSeries(seriesId, { title, description, image }, user) {
         if (!seriesId) {
             throw new BadRequestException("seriesId is required");
         }
+        const series = await this._getEditableSeries(seriesId, user);
         try {
-            const series = await Series.findById(seriesId);
-            if (!series) {
-                throw new NotFoundException("Series not found");
-            }
             if (title) series.title = title;
             if (description) series.description = description;
             if (image) {
@@ -251,15 +271,12 @@ class SeriesService extends Service {
         }
     }
 
-    updateSeries = async (_id, title, description) => {
+    updateSeries = async (_id, title, description, user) => {
         if (!_id) {
             throw new BadRequestException("seriesId is required");
         }
+        const series = await this._getEditableSeries(_id, user);
         try {
-            const series = await Series.findById(_id);
-            if (!series) {
-                throw new NotFoundException("Series not found");
-            }
             if (title) {
                 series.title = title;
                 series.slug = slugify(title, {
@@ -302,15 +319,12 @@ class SeriesService extends Service {
         }
     }
 
-    async deleteSeries(seriesId) {
+    async deleteSeries(seriesId, user) {
         if (!seriesId) {
             throw new BadRequestException("seriesId is required");
         }
+        const series = await this._getEditableSeries(seriesId, user);
         try {
-            const series = await Series.findById(seriesId);
-            if (!series) {
-                throw new NotFoundException("Series not found");
-            }
             // Soft delete: set del_flag to 1
 
             series.del_flag = 1;

@@ -161,7 +161,7 @@ export function normalizeWriterExecutionInput(input: WriterInput): {
 
 export class WriterAgent extends BaseAgent<WriterInput, WriterOutput> {
   readonly name = "WriterAgent";
-  protected readonly defaultModel = "quality";
+  protected readonly defaultModel = "writer";
   protected readonly promptName = "writer";
   protected readonly responseFormat = "json";
   protected override readonly schema = WriterSchema;

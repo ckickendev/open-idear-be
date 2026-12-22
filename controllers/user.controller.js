@@ -1,10 +1,22 @@
 const express = require("express");
+const rateLimit = require("express-rate-limit");
 const { Controller } = require("../core");
 const { userService } = require("../services");
 const { mediaService } = require("../services");
 const { AdminMiddleware, AuthMiddleware } = require("../middlewares/auth.middleware");
 const { ServerException } = require("../exceptions");
 const asyncHandler = require("../utils/asyncHandler");
+
+// Limits guessing of the current password: 10 failed attempts per 15 minutes per user
+const changePasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => String(req.userInfo._id),
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many attempts. Please try again in 15 minutes." },
+});
 
 class UserController extends Controller {
   _rootPath = "/user";
@@ -62,6 +74,26 @@ class UserController extends Controller {
     });
   });
 
+  changePassword = asyncHandler(async (req, res) => {
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== "string" || !currentPassword) {
+      return res.status(400).json({ message: "Current password is required" });
+    }
+    if (typeof newPassword !== "string" || newPassword.length < 6) {
+      return res.status(400).json({ message: "New password must be at least 6 characters" });
+    }
+    // bcrypt ignores everything after 72 bytes
+    if (Buffer.byteLength(newPassword) > 72) {
+      return res.status(400).json({ message: "New password is too long" });
+    }
+
+    const changed = await userService.changePassword(req.userInfo._id, currentPassword, newPassword);
+    if (!changed) {
+      return res.status(400).json({ message: "Current password is incorrect" });
+    }
+    return res.status(200).json({ message: "Password updated successfully" });
+  });
+
   lockUser = asyncHandler(async (req, res) => {
     const { userId } = req.query;
     const user = await userService.updateUser(userId, { activate: false });
@@ -110,6 +142,9 @@ class UserController extends Controller {
     );
     this._router.patch(
       `${this._rootPath}/updateProfile`, AuthMiddleware, this.updateProfile
+    );
+    this._router.patch(
+      `${this._rootPath}/changePassword`, AuthMiddleware, changePasswordLimiter, this.changePassword
     );
     this._router.post(`${this._rootPath}/updateRole`, AdminMiddleware, this.updateRole);
     this._router.post(`${this._rootPath}/lockUser`, AdminMiddleware, this.lockUser);

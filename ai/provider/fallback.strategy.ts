@@ -20,16 +20,23 @@ export class FallbackStrategy {
    * 400, 401, 403, quota_exceeded, or parse_error).
    */
   async executeWithFallback<T>(
-    executeFn: (provider: AIProvider) => Promise<T>
+    executeFn: (provider: AIProvider) => Promise<T>,
+    preferredProviderId?: string
   ): Promise<T> {
-    const providerIds = providerRegistry.list();
-    if (providerIds.length === 0) {
+    const rawProviderIds = providerRegistry.list();
+    if (rawProviderIds.length === 0) {
       throw new AIError(
         "No providers registered in FallbackStrategy.",
         "model_error",
         false
       );
     }
+
+    // Place the requested provider (e.g. "anthropic" for claude-* models) first
+    const providerIds =
+      preferredProviderId && rawProviderIds.includes(preferredProviderId)
+        ? [preferredProviderId, ...rawProviderIds.filter((id) => id !== preferredProviderId)]
+        : rawProviderIds;
 
     let lastError: Error | undefined;
 

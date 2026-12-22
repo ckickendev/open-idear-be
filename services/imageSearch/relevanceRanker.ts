@@ -189,7 +189,16 @@ export function scoreCandidate(
     score += 10;
     reasons.push(`Verified attribution (${candidate.author})`);
   }
-  if (candidate.license === "unsplash" || candidate.license === "pexels" || candidate.license === "cc0") {
+  const lic = (candidate.license || "").toLowerCase();
+  if (
+    lic === "unsplash" ||
+    lic === "pexels" ||
+    lic === "pixabay" ||
+    lic.includes("cc0") ||
+    lic.includes("cc by") ||
+    lic.includes("public domain") ||
+    lic.includes("pdm")
+  ) {
     score += 5;
     reasons.push(`Free commercial license (${candidate.license})`);
   }

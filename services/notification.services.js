@@ -2,8 +2,8 @@ const { Service } = require("../core");
 const { Notification } = require("../models");
 
 class NotificationService extends Service {
-    async getAll() {
-        const notis = await Notification.find({});
+    async getByUser(userId) {
+        const notis = await Notification.find({ user: userId, del_flag: { $ne: 1 } }).sort({ createdAt: -1 });
         return notis;
     }
 }

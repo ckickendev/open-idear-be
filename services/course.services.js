@@ -1,6 +1,7 @@
 const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
 const { NotFoundException, BadRequestException, ForbiddenException, ServerException } = require("../exceptions");
+const { getEffectivePrice } = require("../utils/coursePricing");
 const { Course, Lesson, Chapter, Review, Enrollment, User, CategoryCourse, Media } = require("../models");
 const { default: slugify } = require("slugify");
 const cloudinary = require("../utils/cloudinary");
@@ -463,6 +464,10 @@ class CourseService extends Service {
         });
 
         if (!enrollment) {
+            if (getEffectivePrice(course) > 0) {
+                throw new ForbiddenException("This course must be purchased before you can enroll");
+            }
+
             enrollment = await Enrollment.create({
                 _id: new mongoose.Types.ObjectId(),
                 user: userId,

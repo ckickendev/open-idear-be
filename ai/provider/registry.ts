@@ -20,6 +20,7 @@
 import type { AIProvider } from "./types";
 import { AIError } from "./types";
 import { GeminiProvider } from "./gemini.provider";
+import { AnthropicProvider } from "./anthropic.provider";
 
 const GEMINI_ENV_KEYS = [
   "GEMINI_API_KEY",
@@ -110,28 +111,35 @@ export class ProviderRegistry {
   }
 
   /**
-   * Registers default AI providers (currently GeminiProvider) from environment
-   * variables if not already present. Clears prior unregister() suppression.
+   * Registers default AI providers (GeminiProvider + optional AnthropicProvider)
+   * from environment variables if not already present.
    */
   bootstrapFromEnv(
     env: Record<string, string | undefined> = process.env
   ): ProviderBootstrapResult {
     this.autoRegisterSuppressed = false;
+    let resolvedSourceKey: string | undefined;
+
     if (!this.providers.has("gemini")) {
       const { apiKey, sourceKey } = resolveGeminiApiKey(env);
       if (apiKey) {
         this.register(new GeminiProvider(apiKey));
-        return {
-          registered: [...this.providers.keys()],
-          missing: false,
-          ...(sourceKey !== undefined && { sourceKey }),
-        };
+        resolvedSourceKey = sourceKey;
       }
     }
+
+    if (!this.providers.has("anthropic")) {
+      const anthropicKey = sanitizeEnvValue(env.ANTHROPIC_API_KEY);
+      if (anthropicKey) {
+        this.register(new AnthropicProvider(anthropicKey));
+      }
+    }
+
     const existing = [...this.providers.keys()];
     return {
       registered: existing,
       missing: existing.length === 0,
+      ...(resolvedSourceKey !== undefined && { sourceKey: resolvedSourceKey }),
     };
   }
 

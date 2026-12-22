@@ -82,9 +82,8 @@ commentSchema.index({ author: 1 }); // Get comments by user
 commentSchema.index({ post: 1, level: 1, score: -1 }); // For sorting
 
 // Pre-save middleware to update score
-commentSchema.pre('save', function(next) {
-  this.score = this.upvotes.length
-  next();
+commentSchema.pre('save', function() {
+  this.score = this.upvotes.length;
 });
 
 module.exports = mongoose.model("comment", commentSchema);

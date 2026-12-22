@@ -1,6 +1,7 @@
 const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
+const { revalidateOnSuccess } = require("../utils/revalidateFrontend");
 const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
 const { articleVersionService } = require("../services/articleVersion.services");
 
@@ -138,14 +139,14 @@ class ArticleController extends Controller {
     // Standard Sprint 1 REST routes: /articles/...
     this._router.get(`${this._rootPath}/:slug/history`, OptionalAuthMiddleware, this.getHistory);
     this._router.get(`${this._rootPath}/:slug/version/:version`, OptionalAuthMiddleware, this.getVersion);
-    this._router.post(`${this._rootPath}/:id/version`, AuthMiddleware, this.createVersion);
-    this._router.patch(`${this._rootPath}/:id/rollback/:version`, AuthMiddleware, this.rollback);
+    this._router.post(`${this._rootPath}/:id/version`, AuthMiddleware, revalidateOnSuccess("post"), this.createVersion);
+    this._router.patch(`${this._rootPath}/:id/rollback/:version`, AuthMiddleware, revalidateOnSuccess("post"), this.rollback);
 
     // Compatibility aliases under /post/...
     this._router.get(`/post/:slug/history`, OptionalAuthMiddleware, this.getHistory);
     this._router.get(`/post/:slug/version/:version`, OptionalAuthMiddleware, this.getVersion);
-    this._router.post(`/post/:id/version`, AuthMiddleware, this.createVersion);
-    this._router.patch(`/post/:id/rollback/:version`, AuthMiddleware, this.rollback);
+    this._router.post(`/post/:id/version`, AuthMiddleware, revalidateOnSuccess("post"), this.createVersion);
+    this._router.patch(`/post/:id/rollback/:version`, AuthMiddleware, revalidateOnSuccess("post"), this.rollback);
   };
 }
 

@@ -5,7 +5,7 @@ const asyncHandler = require("../utils/asyncHandler");
 const { formatSafeError } = require("../utils/sanitizeError");
 const multer = require("multer");
 const cloudinary = require("../utils/cloudinary");
-const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
+const { AuthMiddleware, AdminMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
 // Remove streamifier import - not needed
 
 const storage = multer.memoryStorage();
@@ -332,7 +332,7 @@ class MediaController extends Controller {
     });
 
     initController = () => {
-        this._router.get(`${this._rootPath}`, this.getAll);
+        this._router.get(`${this._rootPath}`, AdminMiddleware, this.getAll);
         this._router.get(`${this._rootPath}/user`, AuthMiddleware, this.getByUser);
         this._router.post(`${this._rootPath}/uploadImage`, AuthMiddleware, upload.single("image"), this.uploadImage);
 

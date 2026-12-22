@@ -11,7 +11,7 @@ import { providerRegistry } from "../provider";
 import { aiLogger } from "../telemetry";
 import { aiFeatureRegistry, type AIFeatureId } from "../feature";
 import { AIError, type AIMessage, type TokenUsage } from "../provider/types";
-import { getModelFallbacks, resolveModel } from "../config/models";
+import { getModelFallbacks, resolveModel, resolveProviderIdForModel } from "../config/models";
 import { classifyAIError, executeWithRetryPolicy } from "./retryPolicy";
 import { aiConcurrencyLimiter, type AIConcurrencyLimiter, type ConcurrencyPermit } from "./concurrencyLimiter";
 import type { ZodSchema } from "zod";
@@ -320,7 +320,12 @@ export class ExecutionFacade {
     });
 
     const streamController = new AbortController();
-    const onCallerAbort = () => streamController.abort(params.signal?.reason);
+    const onCallerAbort = () => {
+      // Release the user's concurrency slot immediately on disconnect so rapid
+      // retries are never blocked by a stuck upstream fetch/iterator teardown.
+      streamPermit.release();
+      streamController.abort(params.signal?.reason);
+    };
     let timeoutTriggered = false;
     let timeoutHandle: NodeJS.Timeout | undefined;
     let activeModel = primaryModel;
@@ -336,7 +341,12 @@ export class ExecutionFacade {
       iterator: AsyncGenerator<string, TokenUsage, undefined>;
       firstStep: IteratorResult<string, TokenUsage>;
     }> => {
-      const iter = provider.stream(messages, {
+      const preferredId = resolveProviderIdForModel(modelId);
+      const activeProvider =
+        preferredId && providerRegistry.list().includes(preferredId)
+          ? providerRegistry.get(preferredId)
+          : provider;
+      const iter = activeProvider.stream(messages, {
         ...baseOptions,
         model: modelId,
         signal,
@@ -366,10 +376,20 @@ export class ExecutionFacade {
         timeoutTriggered = true;
         streamController.abort(new Error(`AI stream timed out after ${streamTimeoutMs}ms.`));
       }, streamTimeoutMs);
-      // Phase 1: Pre-first-token connect (bounded retry + at most 1 eligible model failover)
+      // Phase 1: Pre-first-token connect (bounded retry + up to 2 eligible model failovers)
       let opened: {
         iterator: AsyncGenerator<string, TokenUsage, undefined>;
         firstStep: IteratorResult<string, TokenUsage>;
+      } | undefined;
+
+      const isPreTokenFailoverEligible = (
+        err: unknown,
+        classified: ReturnType<typeof classifyAIError>
+      ): boolean => {
+        if (classified.failoverEligible) return true;
+        if (classified.category === "network" || classified.category === "timeout") return true;
+        const msg = String((err as any)?.message || "").toLowerCase();
+        return msg.includes("failed to parse stream");
       };
 
       try {
@@ -393,26 +413,42 @@ export class ExecutionFacade {
         );
         opened = retryRes.value;
       } catch (connectErr: any) {
-        const classified = classifyAIError(connectErr);
-        const fallbackModels = getModelFallbacks(primaryModel).filter((m) => m !== primaryModel);
-        const fallbackModel = fallbackModels[0];
+        let lastErr: any = connectErr;
+        let lastModel = primaryModel;
+        const fallbackModels = getModelFallbacks(primaryModel)
+          .filter((m) => m !== primaryModel)
+          .slice(0, 2);
 
-        if (classified.failoverEligible && fallbackModel && !streamController.signal.aborted) {
+        for (const fallbackModel of fallbackModels) {
+          const classified = classifyAIError(lastErr);
+          if (!isPreTokenFailoverEligible(lastErr, classified) || streamController.signal.aborted) {
+            break;
+          }
+
           activeModel = fallbackModel;
           console.warn(
             `[AIRetryPolicy] ${JSON.stringify({
               executionId,
               featureId: resolvedFeatureId,
               provider: provider.id,
-              failoverFrom: primaryModel,
+              failoverFrom: lastModel,
               failoverTo: fallbackModel,
               reason: classified.reason,
               status: "failover",
             })}`
           );
-          opened = await openAndPullFirst(fallbackModel, streamController.signal);
-        } else {
-          throw connectErr;
+
+          try {
+            opened = await openAndPullFirst(fallbackModel, streamController.signal);
+            break;
+          } catch (fallbackErr: any) {
+            lastErr = fallbackErr;
+            lastModel = fallbackModel;
+          }
+        }
+
+        if (!opened) {
+          throw lastErr;
         }
       }
 
@@ -459,6 +495,9 @@ export class ExecutionFacade {
 
       return usage!;
     } catch (err: any) {
+      // Release permit immediately on error before async telemetry logging
+      streamPermit.release();
+
       const finalErr =
         timeoutTriggered && !params.signal?.aborted
           ? new AIError(`AI stream timed out after ${streamTimeoutMs}ms.`, "timeout", !hasYieldedToken, err)
@@ -479,6 +518,8 @@ export class ExecutionFacade {
 
       throw finalErr;
     } finally {
+      // Release permit first (idempotent) so hung iterator teardown can never hold a user slot
+      streamPermit.release();
       if (timeoutHandle) clearTimeout(timeoutHandle);
       params.signal?.removeEventListener("abort", onCallerAbort);
       if (activeIterator) {
@@ -488,7 +529,6 @@ export class ExecutionFacade {
           // ignore generator close error
         }
       }
-      streamPermit.release();
     }
   }
 

@@ -146,6 +146,20 @@ class UserService extends Service {
     await user.save();
   }
 
+  /** Returns false when the current password does not match. */
+  async changePassword(userId, currentPassword, newPassword) {
+    const user = await this.findUserById(userId);
+    const matches = await bcrypt.compare(currentPassword, user.password);
+    if (!matches) return false;
+
+    await this.updateUser(userId, {
+      password: await bcrypt.hash(newPassword, 10),
+      token_reset_pass: "",
+      token_reset_pass_expired: null,
+    });
+    return true;
+  }
+
   async updateUser(userId, updates) {
     const user = await User.findByIdAndUpdate(
       userId,

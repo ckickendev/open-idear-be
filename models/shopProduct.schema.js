@@ -198,7 +198,7 @@ shopProductSchema.virtual("availableQuantity").get(function () {
 });
 
 // Pre-validate hook: Normalization & Business Rule Checks
-shopProductSchema.pre("validate", function (next) {
+shopProductSchema.pre("validate", function () {
   // 1. Slug normalization
   if (this.name && !this.slug) {
     this.slug = slugify(this.name, { lower: true, strict: true });
@@ -215,7 +215,7 @@ shopProductSchema.pre("validate", function (next) {
   if (this.fulfillmentMode === "stock") {
     // Invariant: reservedQuantity cannot exceed stockQuantity
     if (this.reservedQuantity > this.stockQuantity) {
-      return next(new Error("Reserved quantity cannot exceed on-hand stock quantity"));
+      throw new Error("Reserved quantity cannot exceed on-hand stock quantity");
     }
     const available = (this.stockQuantity || 0) - (this.reservedQuantity || 0);
     if (available <= 0 && this.availabilityStatus === "in_stock") {
@@ -227,8 +227,6 @@ shopProductSchema.pre("validate", function (next) {
       this.availabilityStatus = "available_on_order";
     }
   }
-
-  next();
 });
 
 // Indexes for high performance querying

@@ -456,19 +456,58 @@ export class ImageSearchService {
 
   private _buildExternalProviders(): ImageSearchProvider[] {
     const providers: ImageSearchProvider[] = [];
+    // Zero-key open-knowledge & CC providers first for real hardware/tech imagery
     try {
-      const { unsplashProvider } = require("./imageSearch/unsplash.provider");
-      providers.push(unsplashProvider);
+      const { wikimediaProvider } = require("./imageSearch/wikimedia.provider");
+      providers.push(wikimediaProvider);
     } catch {}
+    try {
+      const { openverseProvider } = require("./imageSearch/openverse.provider");
+      providers.push(openverseProvider);
+    } catch {}
+    // Commercial-safe stock & illustration APIs (active when env keys are set)
     try {
       const { pexelsProvider } = require("./imageSearch/pexels.provider");
       providers.push(pexelsProvider);
     } catch {}
     try {
-      const { wikimediaProvider } = require("./imageSearch/wikimedia.provider");
-      providers.push(wikimediaProvider);
+      const { pixabayProvider } = require("./imageSearch/pixabay.provider");
+      providers.push(pixabayProvider);
+    } catch {}
+    try {
+      const { unsplashProvider } = require("./imageSearch/unsplash.provider");
+      providers.push(unsplashProvider);
+    } catch {}
+    // Optional real-world product/editorial web search (active when BRAVE_SEARCH_API_KEY is set)
+    try {
+      const { braveProvider } = require("./imageSearch/brave.provider");
+      providers.push(braveProvider);
     } catch {}
     return providers;
+  }
+
+  /**
+   * Orders external providers based on visualType so real hardware/product
+   * queries prioritize Wikimedia Commons + Openverse (+ Brave), conceptual
+   * illustrations prioritize Pixabay, and editorial stock balances all sources.
+   */
+  private _orderProvidersForContext(visualType?: string): ImageSearchProvider[] {
+    const vt = (visualType || "").toLowerCase();
+    const isRealTechOrProduct =
+      vt === "product" || vt === "comparison" || vt === "screenshot";
+    const isIllustration = vt === "illustration" || vt === "diagram";
+
+    const priority = isRealTechOrProduct
+      ? ["wikimedia", "openverse", "brave", "pexels", "unsplash", "pixabay"]
+      : isIllustration
+        ? ["pixabay", "openverse", "wikimedia", "unsplash", "pexels", "brave"]
+        : ["openverse", "pexels", "unsplash", "pixabay", "wikimedia", "brave"];
+
+    return [...this.externalProviders].sort((a, b) => {
+      const ia = priority.indexOf(a.name);
+      const ib = priority.indexOf(b.name);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
   }
 
   /**
@@ -512,35 +551,62 @@ export class ImageSearchService {
       orientation,
     });
 
-    // 3. Query External Providers (Unsplash, Pexels, Wikimedia)
-    const externalResults: ImageSearchResult[] = [];
-    const externalSlots = Math.max(4, safeLimit - libraryResults.length);
+    // 3. Query External Providers in parallel (Wikimedia, Openverse, Pexels, Unsplash)
+    //    and round-robin interleave so no single provider starves real tech/hardware sources.
+    const externalSlots = Math.max(6, safeLimit - libraryResults.length);
+    const orderedProviders = this._orderProvidersForContext(input.context?.visualType);
+    const perProviderLimit = Math.max(4, Math.ceil(externalSlots / 2));
 
-    for (const provider of this.externalProviders) {
-      const remainingNeeded = externalSlots - externalResults.length;
-      if (remainingNeeded <= 0) break;
-      try {
-        const results = await provider.searchImages({
+    const settled = await Promise.allSettled(
+      orderedProviders.map((provider) =>
+        provider.searchImages({
           query: effectiveQuery,
-          limit: remainingNeeded,
+          limit: perProviderLimit,
           page: safePage,
           orientation,
           userId: input.userId,
-        });
-        externalResults.push(...results);
-      } catch (err: any) {
-        console.warn(`[ImageSearchService] Provider ${provider.name} failed:`, err?.message);
+          ...(input.context?.visualType ? { visualType: input.context.visualType } : {}),
+        } as any)
+      )
+    );
+
+    const providerBuckets: ImageSearchResult[][] = settled.map((res, idx) => {
+      if (res.status === "fulfilled" && Array.isArray(res.value)) {
+        return res.value;
       }
+      if (res.status === "rejected") {
+        console.warn(
+          `[ImageSearchService] Provider ${orderedProviders[idx]?.name} failed:`,
+          res.reason?.message || res.reason
+        );
+      }
+      return [];
+    });
+
+    const externalResults: ImageSearchResult[] = [];
+    let round = 0;
+    while (externalResults.length < externalSlots) {
+      let addedThisRound = false;
+      for (const bucket of providerBuckets) {
+        if (round < bucket.length) {
+          externalResults.push(bucket[round]);
+          addedThisRound = true;
+          if (externalResults.length >= externalSlots) break;
+        }
+      }
+      if (!addedThisRound) break;
+      round++;
     }
 
-    // 4. Mock Technical Stock as Fallback if external providers return nothing
+    // 4. Mock Technical Stock ONLY as a last-resort fallback when live external providers
+    //    return fewer than 2 results (prevents stale/generic mock photos from crowding real results).
     const stockResults: ImageSearchResult[] = [];
     const totalSoFar = libraryResults.length + externalResults.length;
-    if (totalSoFar < safeLimit) {
-      const stockSlots = safeLimit - totalSoFar;
+    if (totalSoFar < 2) {
+      const stockSlots = Math.max(4, safeLimit - totalSoFar);
       const mock = await this.stockProvider.searchImages({
         query: effectiveQuery,
-        limit: Math.max(4, stockSlots),
+        limit: stockSlots,
         orientation,
       });
       stockResults.push(...mock);

@@ -1,8 +1,9 @@
 const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
-const { NotFoundException, BadRequestException, ServerException } = require("../exceptions");
+const { NotFoundException, BadRequestException, ForbiddenException, ServerException } = require("../exceptions");
 const { Payment, User, Course, Enrollment } = require("../models");
 const { getPayOS } = require("../utils/payos.init");
+const { getEffectivePrice, isDemoPaymentAllowed } = require("../utils/coursePricing");
 
 class PaymentService extends Service {
 
@@ -65,12 +66,17 @@ class PaymentService extends Service {
      * Calculate total amount from courses
      */
     _calculateAmount(courses) {
-        return courses.reduce((total, course) => {
-            const effectivePrice = (course.discountPrice && course.discountPrice > 0)
-                ? course.discountPrice
-                : course.price;
-            return total + effectivePrice;
-        }, 0);
+        return courses.reduce((total, course) => total + getEffectivePrice(course), 0);
+    }
+
+    /**
+     * Demo checkout skips real payment, so it may only complete orders that cost
+     * nothing (or any order when demo payments are enabled for local testing).
+     */
+    _assertDemoAllowed(amount) {
+        if (amount !== 0 && !isDemoPaymentAllowed()) {
+            throw new ForbiddenException("Demo payment is not available. Please choose another payment method.");
+        }
     }
 
     /**
@@ -84,7 +90,8 @@ class PaymentService extends Service {
             return this._createPayosCheckout(userId, validCourses, amount);
         }
 
-        // Default: demo checkout (existing behavior)
+        // Default: free orders, or demo payment where it is enabled
+        this._assertDemoAllowed(amount);
         return this._createDemoCheckout(userId, validCourses, amount);
     }
 
@@ -133,9 +140,7 @@ class PaymentService extends Service {
         const items = validCourses.map((course) => ({
             name: course.title.substring(0, 256), // payOS max 256 chars
             quantity: 1,
-            price: (course.discountPrice && course.discountPrice > 0)
-                ? course.discountPrice
-                : course.price,
+            price: getEffectivePrice(course),
         }));
 
         // Description: max 25 characters for payOS
@@ -337,6 +342,11 @@ class PaymentService extends Service {
         if (payment.user.toString() !== userId.toString()) {
             throw new BadRequestException("Payment does not belong to this user");
         }
+        // Otherwise a pending bank transfer could be completed here without paying
+        if (payment.paymentGateway !== "demo") {
+            throw new BadRequestException("This payment must be completed with its own payment method");
+        }
+        this._assertDemoAllowed(payment.amount);
 
         return this._processEnrollments(paymentId, userId, payment.courses, {
             transactionId: `DEMO_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,

@@ -74,16 +74,16 @@ function parsePositiveInt(envVal: string | undefined, fallback: number): number 
 export function buildDefaultConcurrencyConfig(): AIConcurrencyConfig {
   return {
     maxGlobal: parsePositiveInt(process.env.AI_CONCURRENCY_GLOBAL_MAX, 15),
-    maxPerUser: parsePositiveInt(process.env.AI_CONCURRENCY_USER_MAX, 3),
+    maxPerUser: parsePositiveInt(process.env.AI_CONCURRENCY_USER_MAX, 5),
     retryAfterSeconds: parsePositiveInt(process.env.AI_CONCURRENCY_RETRY_AFTER_SECONDS, 5),
     workloads: {
       ai_text: {
         maxGlobal: parsePositiveInt(process.env.AI_CONCURRENCY_TEXT_MAX, 12),
-        maxPerUser: parsePositiveInt(process.env.AI_CONCURRENCY_TEXT_USER_MAX, 3),
+        maxPerUser: parsePositiveInt(process.env.AI_CONCURRENCY_TEXT_USER_MAX, 4),
       },
       ai_stream: {
-        maxGlobal: parsePositiveInt(process.env.AI_CONCURRENCY_STREAM_MAX, 6),
-        maxPerUser: parsePositiveInt(process.env.AI_CONCURRENCY_STREAM_USER_MAX, 2),
+        maxGlobal: parsePositiveInt(process.env.AI_CONCURRENCY_STREAM_MAX, 8),
+        maxPerUser: parsePositiveInt(process.env.AI_CONCURRENCY_STREAM_USER_MAX, 4),
       },
       ai_image_gen: {
         maxGlobal: parsePositiveInt(process.env.AI_CONCURRENCY_IMAGE_GEN_MAX, 4),

@@ -60,18 +60,24 @@ function simplifySearchTerms(input: string): string {
 export class WikimediaProvider implements ImageSearchProvider {
   readonly name = "wikimedia";
 
-  private async _fetchFromWikimedia(cleanQ: string, safeLimit: number): Promise<ImageSearchResult[]> {
+  private async _fetchFromWikimedia(
+    cleanQ: string,
+    safeLimit: number,
+    page = 1
+  ): Promise<ImageSearchResult[]> {
     try {
-      // generator=search with namespace 6 (File)
+      const fetchLimit = Math.min(30, safeLimit * 2);
+      const offset = Math.max(0, (page - 1) * safeLimit);
+      // generator=search with namespace 6 (File) + iiurlwidth=640 for fast CDN thumbnails
       const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
         cleanQ
-      )}&gsrnamespace=6&gsrlimit=${safeLimit}&prop=imageinfo&iiprop=url|size|extmetadata&format=json&origin=*`;
+      )}&gsrnamespace=6&gsrlimit=${fetchLimit}&gsroffset=${offset}&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=640&format=json&origin=*`;
 
       const resp = await fetch(url, {
         headers: {
-          "User-Agent": "OpenIdearApp/1.0 (https://openidear.com; contact@openidear.com)",
+          "User-Agent": "OpenIdearApp/1.0 (https://openidear.xyz; contact@openidear.xyz)",
         },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(7000),
       });
 
       if (!resp.ok) return [];
@@ -83,19 +89,23 @@ export class WikimediaProvider implements ImageSearchProvider {
       const results: ImageSearchResult[] = [];
 
       for (const key of Object.keys(pages)) {
-        const page = pages[key];
-        const info = page?.imageinfo?.[0];
+        const pageObj = pages[key];
+        const info = pageObj?.imageinfo?.[0];
         if (!info?.url) continue;
 
-        // Skip non-image files (e.g. .ogg, .pdf, .djvu) - strip query parameters before checking extension
+        // Skip non-raster/non-photo files (.ogg, .pdf, .djvu, .tif, .svg icons)
         const cleanPath = (info.url.split("?")[0] || "").toLowerCase();
         if (
           !cleanPath.endsWith(".jpg") &&
           !cleanPath.endsWith(".jpeg") &&
           !cleanPath.endsWith(".png") &&
-          !cleanPath.endsWith(".webp") &&
-          !cleanPath.endsWith(".svg")
+          !cleanPath.endsWith(".webp")
         ) {
+          continue;
+        }
+
+        // Skip tiny icons / low-res thumbnails
+        if ((info.width && info.width < 320) || (info.height && info.height < 200)) {
           continue;
         }
 
@@ -104,10 +114,10 @@ export class WikimediaProvider implements ImageSearchProvider {
         const cleanAuthor = rawArtist.replace(/<[^>]*>?/gm, "").trim() || "Wikimedia Commons Contributor";
         const license = ext.LicenseShortName?.value || "CC BY-SA";
         const description = (ext.ImageDescription?.value || "").replace(/<[^>]*>?/gm, "").trim();
-        const title = page.title ? page.title.replace(/^File:/, "").replace(/\.[^/.]+$/, "") : cleanQ;
+        const title = pageObj.title ? pageObj.title.replace(/^File:/, "").replace(/\.[^/.]+$/, "") : cleanQ;
 
         results.push({
-          id: `wiki_${page.pageid || Math.random().toString(36).substring(2, 9)}`,
+          id: `wiki_${pageObj.pageid || Math.random().toString(36).substring(2, 9)}`,
           provider: "wikimedia",
           sourceProvider: "wikimedia",
           imageUrl: info.url,
@@ -120,7 +130,7 @@ export class WikimediaProvider implements ImageSearchProvider {
           source: "stock",
           author: cleanAuthor,
           license: license,
-          attributionUrl: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(page.title || "")}`,
+          attributionUrl: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(pageObj.title || "")}`,
           sourceUrl: info.url,
           usageRestrictions: [
             "Creative Commons / Public Domain license",
@@ -146,19 +156,19 @@ export class WikimediaProvider implements ImageSearchProvider {
     orientation?: ImageOrientation;
     userId?: string;
   }): Promise<ImageSearchResult[]> {
-    const { query, limit = 12 } = input;
+    const { query, limit = 12, page = 1 } = input;
     if (!query || !query.trim()) return [];
 
     const cleanQ = query.trim();
     const safeLimit = Math.min(24, Math.max(1, limit));
 
-    let results = await this._fetchFromWikimedia(cleanQ, safeLimit);
+    let results = await this._fetchFromWikimedia(cleanQ, safeLimit, page);
 
     // If initial query returned 0 results, retry with simplified/entity keywords
     if (results.length === 0) {
       const fallbackTerm = simplifySearchTerms(cleanQ);
       if (fallbackTerm.toLowerCase() !== cleanQ.toLowerCase()) {
-        results = await this._fetchFromWikimedia(fallbackTerm, safeLimit);
+        results = await this._fetchFromWikimedia(fallbackTerm, safeLimit, page);
       }
     }
 
