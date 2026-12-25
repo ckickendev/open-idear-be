@@ -84,6 +84,9 @@ const postTranslationSchema = new Schema(
               {
                 src: { type: String },
                 alt: { type: String },
+                author: { type: String },
+                license: { type: String },
+                attributionUrl: { type: String },
               },
               { _id: false }
             ),

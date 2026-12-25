@@ -83,6 +83,17 @@ export interface ImportedAsset {
   assetType?: "external_reference" | "downloaded" | "ai_generated";
 }
 
+/** Wide enough for a cover. Originals on Wikimedia can be larger than 20 MB. */
+const WIKIMEDIA_WIDTH = 1920;
+
+/** Addresses to download from, best one first. Wikimedia answers with an error when the original is smaller than the copy. */
+export function downloadCandidates(url: string): string[] {
+  const match = url.match(/^(https:\/\/upload\.wikimedia\.org\/wikipedia\/commons)\/([0-9a-f]\/[0-9a-f]{2})\/([^/?#]+\.(?:jpe?g|png|webp))(?:[?#]|$)/i);
+  if (!match) return [url];
+  const [, base, folder, name] = match;
+  return [`${base}/thumb/${folder}/${name}/${WIKIMEDIA_WIDTH}px-${name}`, url];
+}
+
 export class ImageImportService {
   /**
    * Validates that the URL's hostname is in the SSRF allowlist.
@@ -262,10 +273,13 @@ export class ImageImportService {
 
     // 3. Download image buffer (with graceful offline fallback)
     let buffer: Buffer | null = null;
-    try {
-      buffer = await this.downloadBuffer(url);
-    } catch (err: any) {
-      console.warn(`[ImageImportService] Download skipped/failed: ${err.message}. Retaining as external reference asset.`);
+    for (const candidate of downloadCandidates(url)) {
+      try {
+        buffer = await this.downloadBuffer(candidate);
+        break;
+      } catch (err: any) {
+        console.warn(`[ImageImportService] Download failed: ${err.message}.`);
+      }
     }
 
     // If download buffer is unavailable (e.g. offline, timeout, network failure),

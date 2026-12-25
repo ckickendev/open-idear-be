@@ -20,6 +20,8 @@ const MODEL_TIMEOUT_MS = 90_000;
 const TOTAL_TIMEOUT_MS = 170_000;
 /** Below this many words a section is too short for its length to say anything */
 const SHORT_SECTION_WORDS = 60;
+/** An edit removes filler. A section that loses more than this also lost explanations. */
+const MIN_KEPT = 0.75;
 
 export interface EditArticleInput {
   readonly markdown: string;
@@ -100,7 +102,7 @@ export function findSectionProblem(
   const wordsBefore = countWords(before);
   const wordsAfter = countWords(after);
   if (wordsBefore > 0 && wordsAfter <= countWords(headingOf(after))) return "empty";
-  if (wordsBefore >= SHORT_SECTION_WORDS && wordsAfter < wordsBefore * 0.3) return "lost_content";
+  if (wordsBefore >= SHORT_SECTION_WORDS && wordsAfter < wordsBefore * MIN_KEPT) return "lost_content";
   if (wordsAfter > Math.max(wordsBefore * 1.35, wordsBefore + 40)) return "too_much_new_text";
 
   if ((before.match(KEEP_PATTERN) ?? []).join() !== (after.match(KEEP_PATTERN) ?? []).join()) return "lost_code_or_image";

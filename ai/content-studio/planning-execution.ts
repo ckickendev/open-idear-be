@@ -5,9 +5,11 @@
 //  Ideas, briefs and outlines decide how good an article is, so they use the
 //  "quality" model. Its daily quota is separate and small (20 requests on
 //  Google's free tier), so when it runs out planning continues on "fast".
+//  The editor pass also runs here, on the author's model. If that is Claude and
+//  its key is rejected, "quality" takes over.
 // =============================================================================
 
-import { aiExecutionFacade, classifyAIError } from "../execution";
+import { aiExecutionFacade, replacementModel } from "../execution";
 
 type ExecuteParams = Parameters<typeof aiExecutionFacade.execute>[0];
 
@@ -18,14 +20,18 @@ export async function executePlanning<T>(
   // modelOverride, because the saved config for this scope is "fast" and beats defaultModel
   const run = (name: string) =>
     aiExecutionFacade.execute<T>({ ...params, defaultModel: name, modelOverride: name });
-  const outOfQuota = (err: unknown) => Boolean(err) && classifyAIError(err).category === "quota_exceeded";
 
-  try {
-    const result = await run(model);
-    if (result.data || !outOfQuota(result.error)) return result;
-  } catch (err) {
-    if (!outOfQuota(err)) throw err;
+  for (let current = model; ; ) {
+    let next: string | undefined;
+    try {
+      const result = await run(current);
+      next = result.data ? undefined : replacementModel(result.error, current);
+      if (!next) return result;
+    } catch (err) {
+      next = replacementModel(err, current);
+      if (!next) throw err;
+    }
+    console.warn(`[ContentStudio] "${params.promptName}": the "${current}" model is not available. Using ${next}.`);
+    current = next;
   }
-  console.warn(`[ContentStudio] "${params.promptName}": the "${model}" model has no quota left. Using the fast model.`);
-  return run("fast");
 }

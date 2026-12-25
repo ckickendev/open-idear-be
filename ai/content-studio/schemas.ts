@@ -314,11 +314,20 @@ export const GenerateBriefInputSchema = z.object({
 });
 export type GenerateBriefInput = z.infer<typeof GenerateBriefInputSchema>;
 
+/** A picture planned for a section. The writer draws diagrams; the author approves the others in the editor. */
+export const SectionVisualSchema = z.object({
+  type: z.enum(["diagram", "screenshot", "photo"]),
+  query: z.string().trim().max(80).optional().catch(undefined),
+  description: z.string().trim().min(1).max(400),
+});
+export type SectionVisual = z.infer<typeof SectionVisualSchema>;
+
 export const OutlineSectionSchema = z.object({
   id: z.string(),
   heading: z.string(),
   purpose: z.string(),
   keyPoints: z.array(z.string()),
+  visual: SectionVisualSchema.optional().catch(undefined),
 });
 export type OutlineSection = z.infer<typeof OutlineSectionSchema>;
 
@@ -337,6 +346,10 @@ export const ContentOutlineSchema = z.object({
   /** Suggestions for the author to choose from. Not sent to the writer. */
   titleOptions: z.array(z.string()).optional(),
   openingOptions: z.array(z.string()).optional(),
+  /** Short description for search results: complete sentences, 160 characters at most */
+  seoDescription: z.string().optional(),
+  /** English keywords the author's cover search starts with */
+  coverQuery: z.string().optional(),
   /** The opening the author chose or wrote. The article starts with it. */
   opening: z.string().max(2000).optional(),
 });

@@ -279,6 +279,7 @@ class AIController extends Controller {
       return res.status(400).json({ error: streamModelCheck.error });
     }
 
+    let writtenBy = streamModelCheck.modelId;
     try {
       const stream = agent.executeStream({
         ...(hasOutline ? { outline } : { plan }),
@@ -289,6 +290,7 @@ class AIController extends Controller {
         promptVersionOverride: "v2", // Force text-only markdown prompt (writer.v2.md)
         maxTokensOverride: 8192, // High token output cap for full 15-section articles
         onModelFallback: (model) => {
+          writtenBy = model; // The edit must not try the unavailable model again
           ensureSseHeaders();
           res.write(`data: ${JSON.stringify({ modelFallback: model })}\n\n`);
         },
@@ -324,7 +326,7 @@ class AIController extends Controller {
             language: validatedLocale,
             authorInput: typeof brief?.authorInput === "string" ? brief.authorInput : undefined,
             fixedOpening: typeof outline?.opening === "string" ? outline.opening : undefined,
-            model: streamModelCheck.modelId,
+            model: writtenBy,
             userId,
             brandVoice: req.body.brandVoice,
             brandVoiceId: req.body.brandVoiceId,

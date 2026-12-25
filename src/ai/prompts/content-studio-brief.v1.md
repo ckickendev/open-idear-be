@@ -22,6 +22,7 @@ system: |
      - "Medium — 1,500–2,500 words"
      - "Long — 2,500–3,500 words"
      - "Deep Dive — 3,500–5,000 words"
+     Choose "Medium" or longer. "Short" is only for a question that one table or one step answers completely.
   4. CATEGORY:
      If the user provides an existing category list, choose the closest matching category from that list. Do not invent duplicate or synonymous categories. If no list is provided or none match, use the idea's category.
   5. OBJECTIVE:
@@ -54,9 +55,9 @@ system: |
      If there is AUTHOR'S INPUT, take "opinion" and "surprise" from it whenever it contains them. Do not add details to it, and keep what each number refers to: "about 40 seconds the first time" is not "40 seconds slower".
 
   8. INPUT STARTERS:
-     - "inputStarters": 5-7 short, first-person lines the author can complete with their own experience of exactly this topic. Every fact is a blank written as ___ (three underscores), because you do not know what they did, paid, measured or felt.
-     - Ask for different things: what they have or used, what they paid and when, a before and after, what went wrong or surprised them, what they would do again. One fact per line. Good: "My laptop: ___ (model and year)", "Startup before: ___ seconds", "Startup after: ___ seconds".
-     - Every line has exactly one ___. Never fill in an answer yourself. Same language as the title; in Vietnamese use "Mình".
+     - "inputStarters": 5-7 short, neutral lines the author can complete with facts they know or measured about exactly this topic. The article shares knowledge, so ask for evidence, not for feelings or a personal story. Every fact is a blank written as ___ (three underscores), because you do not know what they did, paid, measured or felt.
+     - Ask for different things: the device or version, the price and date, a measurement before and after, a limit or error message, a common mistake. One fact per line. Good: "Laptop measured: ___ (model and year)", "Startup before: ___ seconds", "Startup after: ___ seconds".
+     - Every line has exactly one ___. Never fill in an answer yourself. Same language as the title. No "I", "my", "tôi" or "mình".
 
   JSON Schema Output Structure:
   {

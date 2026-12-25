@@ -54,7 +54,7 @@ async function main() {
       : { success: true, data: { ...brief, format: "Tutorial", angle } };
   };
   assert.strictEqual((await briefGeneratorService.generate({ idea })).format, "Tutorial");
-  assert.deepStrictEqual(models, ["quality", "fast"]);
+  assert.deepStrictEqual(models, ["quality", "gemini-3.5-flash-lite"]);
   console.log("✓ planning continues on the fast model when the quality model's daily quota runs out");
 
   aiExecutionFacade.execute = async (params) => {

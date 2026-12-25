@@ -15,6 +15,8 @@ const {
     sanitizeAiContext,
     normalizeSeoMetadata,
     normalizeHeroMetadata,
+    pickCoverCredit,
+    coverFromHero,
     serializePublicPost,
     serializePublicPostList,
 } = require("../utils/articleContract");
@@ -168,11 +170,8 @@ class PostService extends Service {
                 };
 
                 const hasImageUrl = mapped.image && typeof mapped.image === "object" && mapped.image.url;
-                if (!hasImageUrl && mapped.hero?.image?.src) {
-                    mapped.image = {
-                        url: mapped.hero.image.src,
-                        description: mapped.hero.image.alt || mapped.title || "",
-                    };
+                if (!hasImageUrl) {
+                    mapped.image = coverFromHero([mapped.hero], mapped.title) || mapped.image;
                 }
 
                 publicPosts.push(serializePublicPost(mapped));
@@ -608,11 +607,8 @@ class PostService extends Service {
             postObj.activeLocale = postObj.defaultLocale || "en";
         }
 
-        if (!postObj.image && (postObj.hero?.image?.src || translation?.hero?.image?.src)) {
-            postObj.image = {
-                url: postObj.hero?.image?.src || translation?.hero?.image?.src,
-                description: postObj.hero?.image?.alt || translation?.hero?.image?.alt || postObj.title || "",
-            };
+        if (!postObj.image) {
+            postObj.image = coverFromHero([postObj.hero, translation?.hero], postObj.title) || postObj.image;
         }
 
         // Fetch available translations for alternate links
@@ -722,15 +718,8 @@ class PostService extends Service {
             postObj.alternateUrls = { en: `/post/${postObj.slug}` };
         }
 
-        if (!postObj.image && (postObj.hero?.image?.src || translation?.hero?.image?.src)) {
-            postObj.image = {
-                url: postObj.hero?.image?.src || translation?.hero?.image?.src,
-                description:
-                    postObj.hero?.image?.alt ||
-                    translation?.hero?.image?.alt ||
-                    postObj.title ||
-                    "",
-            };
+        if (!postObj.image) {
+            postObj.image = coverFromHero([postObj.hero, translation?.hero], postObj.title) || postObj.image;
         }
 
         return serializePublicPost(postObj);
@@ -817,11 +806,8 @@ class PostService extends Service {
             postObj.availableLocales = postObj.availableLocales || ["en"];
         }
 
-        if (!postObj.image && (postObj.hero?.image?.src || translation?.hero?.image?.src)) {
-            postObj.image = {
-                url: postObj.hero?.image?.src || translation?.hero?.image?.src,
-                description: postObj.hero?.image?.alt || translation?.hero?.image?.alt || postObj.title || "",
-            };
+        if (!postObj.image) {
+            postObj.image = coverFromHero([postObj.hero, translation?.hero], postObj.title) || postObj.image;
         }
 
         return serializePublicPost(postObj);
@@ -1101,6 +1087,9 @@ class PostService extends Service {
             }
         } else if (heroMeta.heroObj !== undefined) {
             parentSet.hero = heroMeta.heroObj;
+            if (await this.isOtherCover(existingPost, heroMeta.heroObj.image?.src)) {
+                parentSet.image = null;
+            }
         }
 
         // If updating the default locale, mirror localized fields to root Post for legacy callers
@@ -1230,6 +1219,13 @@ class PostService extends Service {
         return serializePublicPostList(markedPost);
     }
 
+    /** A Media document in `post.image` is shown before the hero, so it must go when the cover becomes another picture. */
+    async isOtherCover(post, url) {
+        if (!url || !post?.image) return false;
+        const media = await Media.findById(post.image).select("url").lean();
+        return media?.url !== url;
+    }
+
     async publicPost(postId, publicInfo, locale = "en") {
         const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
         try {
@@ -1289,11 +1285,11 @@ class PostService extends Service {
             }
 
             // Handle image updates across Media ObjectId, Media object, and validated URL string
+            let coverUrl;
             if (publicInfo.image !== undefined) {
                 if (!publicInfo.image) {
                     postUpdateFields.image = null;
-                    postUpdateFields["hero.image.src"] = "";
-                    transUpdate["hero.image.src"] = "";
+                    coverUrl = "";
                 } else if (typeof publicInfo.image === "object") {
                     if (publicInfo.image._id && mongoose.Types.ObjectId.isValid(publicInfo.image._id)) {
                         postUpdateFields.image = publicInfo.image._id;
@@ -1303,23 +1299,35 @@ class PostService extends Service {
                         if (!urlCheck.valid) {
                             throw new BadRequestException(`Invalid cover image URL: ${urlCheck.error}`);
                         }
-                        postUpdateFields["hero.image.src"] = urlCheck.value;
-                        transUpdate["hero.image.src"] = urlCheck.value;
+                        coverUrl = urlCheck.value;
                     }
                 } else if (mongoose.Types.ObjectId.isValid(publicInfo.image)) {
                     postUpdateFields.image = publicInfo.image;
                     const mediaDoc = await Media.findById(publicInfo.image);
                     if (mediaDoc && mediaDoc.url) {
-                        postUpdateFields["hero.image.src"] = mediaDoc.url;
-                        transUpdate["hero.image.src"] = mediaDoc.url;
+                        coverUrl = mediaDoc.url;
                     }
                 } else if (typeof publicInfo.image === "string") {
                     const urlCheck = validateSafeImageUrl(publicInfo.image);
                     if (!urlCheck.valid) {
                         throw new BadRequestException(`Invalid cover image URL: ${urlCheck.error}`);
                     }
-                    postUpdateFields["hero.image.src"] = urlCheck.value;
-                    transUpdate["hero.image.src"] = urlCheck.value;
+                    coverUrl = urlCheck.value;
+                }
+            }
+            if (coverUrl !== undefined) {
+                const credit = pickCoverCredit(publicInfo.image);
+                // A plain URL that is already the cover keeps its credit. A new cover never inherits the old one.
+                const keepCredit = typeof publicInfo.image === "string" && existingPost.hero?.image?.src === coverUrl;
+                for (const target of [postUpdateFields, transUpdate]) {
+                    target["hero.image.src"] = coverUrl;
+                    if (keepCredit) continue;
+                    for (const field of ["author", "license", "attributionUrl"]) {
+                        target[`hero.image.${field}`] = credit[field] || "";
+                    }
+                }
+                if (postUpdateFields.image === undefined && await this.isOtherCover(existingPost, coverUrl)) {
+                    postUpdateFields.image = null;
                 }
             }
 

@@ -161,6 +161,35 @@ async function runTests() {
     assert(memoryCache.get("hot_posts_") === null, "hot_posts_ should be cleared");
   });
 
+  await test("Create, update and publish use the article language, not the interface language", async () => {
+    const { postService, userService } = require("../services");
+    const saved = {
+      addPost: postService.addPost, updatePost: postService.updatePost, publicPost: postService.publicPost,
+      getPostById: postService.getPostById, findUserById: userService.findUserById,
+    };
+    const used: Record<string, string> = {};
+    userService.findUserById = async () => ({ _id: "u1" });
+    postService.getPostById = async () => ({ _id: "p1", author: "u1" });
+    postService.addPost = async (_post: any, locale: string) => { used.create = locale; return { _id: "p1" }; };
+    postService.updatePost = async (_id: any, _post: any, locale: string) => { used.update = locale; return {}; };
+    postService.publicPost = async (_id: any, _info: any, locale: string) => { used.publish = locale; return {}; };
+    try {
+      const controller = new PostController();
+      const call = async (name: string, body: any) => {
+        const res: any = { locals: {}, status: () => res, json: () => res };
+        await controller[name]({ body, query: {}, headers: { "x-locale": "en" }, userInfo: { _id: "u1" } }, res, (error: any) => { throw error; });
+      };
+      await call("create", { title: "T", locale: "vi" });
+      await call("update", { postId: "p1", locale: "vi" });
+      await call("public", { publicInfo: { postId: "p1", locale: "vi" } });
+      assert(used.create === "vi" && used.update === "vi" && used.publish === "vi", JSON.stringify(used));
+    } finally {
+      const { findUserById, ...posts } = saved;
+      Object.assign(postService, posts);
+      userService.findUserById = findUserById;
+    }
+  });
+
   // ─── TEST 6: Controller Routes & Locale Extraction ─────────────────────────
   await test("PostController registers routes and accepts x-locale / query parameters", () => {
     const controller = new PostController();

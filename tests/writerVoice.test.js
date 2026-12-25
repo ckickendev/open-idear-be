@@ -22,9 +22,23 @@ const voiceRules = (version) => {
 
 async function main() {
   assert.strictEqual(voiceRules("v1"), voiceRules("v2"));
-  for (const part of ["OPENING", "NO ASCII ART", "NEVER INVENT EXPERIENCE", "VIETNAMESE"]) assert(voiceRules("v2").includes(part));
+  for (const part of ["OPENING", "NO ASCII ART", "NEVER INVENT EXPERIENCE", "KNOWLEDGE, NOT A DIARY", "DEPTH", "VIETNAMESE"]) assert(voiceRules("v2").includes(part));
   for (const version of ["v1", "v2"]) assert((await promptRegistry.get("writer", version)).system.includes("HUMAN VOICE"));
   console.log("✓ both writing paths share the same voice rules");
+
+  const { lengthDirective } = require("../ai/agent/writer.agent");
+  const length = lengthDirective("Medium — 1,500–2,500 words", 5);
+  assert(length.includes("under 1500 words") && length.includes("about 400 words"), length);
+  assert.strictEqual(lengthDirective("Short", 5), "Short");
+  const { ContentOutlineSchema } = require("../ai/content-studio/schemas");
+  const outline = { title: "T", introduction: "I", conclusion: "C", sections: [
+    { id: "1", heading: "A", purpose: "", keyPoints: [], visual: { type: "diagram", description: "Flow" } },
+    { id: "2", heading: "B", purpose: "", keyPoints: [], visual: { type: "gif" } },
+  ] };
+  const parsed = ContentOutlineSchema.parse(outline);
+  assert.strictEqual(parsed.sections[0].visual.type, "diagram");
+  assert.strictEqual(parsed.sections[1].visual, undefined, "an unusable visual must not fail the outline");
+  console.log("✓ the writer gets a length per section, and the outline can plan pictures");
 
   contentInventoryService.inspectInventory = async () => ({ matchedArticles: [], allCategories: [], intelligence: { summary: "" } });
   const malformed = new AIError("Model returned invalid JSON.", "parse_error", false);

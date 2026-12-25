@@ -61,6 +61,8 @@ export {
   type RetryExecutionResult,
 } from "./retryPolicy";
 
+export { replacementModel } from "./modelFallback";
+
 export {
   AIConcurrencyLimiter,
   ConcurrencyLimitError,

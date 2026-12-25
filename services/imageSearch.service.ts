@@ -636,8 +636,9 @@ export class ImageSearchService {
       deduped.push(r);
     }
 
-    // 6. Apply Relevance Ranking if context is provided
-    if (input.context) {
+    // 6. Apply Relevance Ranking if context is provided. A cover search only asks for photos,
+    //    so there is nothing to rank by and the order of the sources is better.
+    if (input.context && input.context.visualType !== "photo") {
       const ranked = rankCandidates(deduped, {
         heading: input.context.heading,
         articleTitle: input.context.articleTitle,

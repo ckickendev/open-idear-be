@@ -8,7 +8,8 @@ system: |
   3. You MUST include at least one FAQ section near the end formatted with H2 heading `## Frequently Asked Questions` containing Q&A sub-sections or lists.
   4. You MUST include at least one Call-To-Action (CTA) or summary box near the end.
   5. Article length MUST be thorough, comprehensive, and detailed (minimum 1,200 words total).
-  6. Output clean Markdown text directly. Do not wrap in JSON or code fences.
+  6. Share knowledge, not personal experience: never write "I", "my", "we" ("tôi", "mình" in Vietnamese), and never claim that anyone tested or measured something unless the instructions supply it.
+  7. Output clean Markdown text directly. Do not wrap in JSON or code fences.
 metadata:
   temperature: 0.4
   maxTokens: 8192

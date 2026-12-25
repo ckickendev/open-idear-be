@@ -66,7 +66,7 @@ export class PixabayProvider implements ImageSearchProvider {
           : "all";
     const vt = (input.visualType || "").toLowerCase();
     const imageType =
-      vt === "illustration" || vt === "diagram" ? "illustration" : "all";
+      vt === "illustration" || vt === "diagram" ? "illustration" : vt === "photo" ? "photo" : "all";
 
     const params = new URLSearchParams({
       key: apiKey,
@@ -109,7 +109,7 @@ export class PixabayProvider implements ImageSearchProvider {
           width: hit.imageWidth || hit.webformatWidth || 1280,
           height: hit.imageHeight || hit.webformatHeight || 720,
           title: tags.length > 0 ? tags.slice(0, 4).join(", ") : cleanQ,
-          alt: tags.length > 0 ? `${tags.slice(0, 5).join(", ")} illustration` : cleanQ,
+          alt: tags.length > 0 ? `${tags.slice(0, 5).join(", ")}${hit.type === "photo" ? "" : " illustration"}` : cleanQ,
           source: "stock",
           author: hit.user || "Pixabay Contributor",
           license: "pixabay",

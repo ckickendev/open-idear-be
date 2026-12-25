@@ -19,8 +19,10 @@ const asyncHandler = require("../utils/asyncHandler");
 const { revalidateOnSuccess } = require("../utils/revalidateFrontend");
 const { serializePublicPost } = require("../utils/articleContract");
 
+// The language named in the request itself wins. The header and cookie only hold the interface language,
+// which can differ from the language of the article that is being saved.
 const extractLocale = (req) => {
-    const raw = req?.query?.locale || req?.headers?.["x-locale"] || req?.cookies?.["NEXT_LOCALE"] || req?.body?.locale || (req?.headers?.["accept-language"]?.toLowerCase().startsWith("vi") ? "vi" : null);
+    const raw = req?.query?.locale || req?.body?.publicInfo?.locale || req?.body?.locale || req?.headers?.["x-locale"] || req?.cookies?.["NEXT_LOCALE"] || (req?.headers?.["accept-language"]?.toLowerCase().startsWith("vi") ? "vi" : null);
     return ["en", "vi"].includes(raw) ? raw : null;
 };
 
@@ -363,7 +365,7 @@ class PostController extends Controller {
         if (!publicInfo?.postId) {
             return res.status(400).json({ message: "publicInfo.postId is required" });
         }
-        const locale = extractLocale(req) || publicInfo?.locale || "en";
+        const locale = extractLocale(req) || "en";
         const post = await postService.getPostById(publicInfo.postId, locale);
         if (!post) return res.status(404).json({ message: "Post not found" });
 

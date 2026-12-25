@@ -26,8 +26,7 @@ import {
 } from "../research";
 import type { AgentOptions, AgentResult } from "./types";
 import type { TokenUsage } from "../provider/types";
-import { classifyAIError } from "../execution/retryPolicy";
-import { resolveModel } from "../config/models";
+import { replacementModel } from "../execution/modelFallback";
 const { marked } = require("marked");
 const { sanitizeArticleHtml } = require("../../utils/articleContract");
 const writingStyleService = require("../../services/writingStyle.services");
@@ -80,6 +79,9 @@ export function normalizeWriterExecutionInput(input: WriterInput): {
           Array.isArray(section.keyPoints) && section.keyPoints.length > 0
             ? `Key points: ${section.keyPoints.join("; ")}`
             : "",
+          section.visual?.type === "diagram"
+            ? `Diagram: this section needs one fenced \`\`\`mermaid block that shows: ${section.visual.description}`
+            : "",
         ]
           .filter(Boolean)
           .join(" | "),
@@ -92,7 +94,7 @@ export function normalizeWriterExecutionInput(input: WriterInput): {
       structuredDirectives.push(
         `Target Audience: ${Array.isArray(brief.targetAudience) ? brief.targetAudience.join(", ") : ""}`,
         `Tone: ${brief.tone}`,
-        `Length: ${brief.length}`,
+        `Length: ${lengthDirective(brief.length, outline.sections.length)}`,
         `Category: ${brief.category}`,
         `Objective: ${brief.objective}`
       );
@@ -171,6 +173,14 @@ export function normalizeWriterExecutionInput(input: WriterInput): {
   };
 }
 
+/** Turns "Medium — 1,500–2,500 words" into a target the writer can follow section by section. */
+export function lengthDirective(length: string, sectionCount: number): string {
+  const [min, max] = (length?.match(/\d[\d,.]*/g) ?? []).map((n) => Number(n.replace(/[,.]/g, "")));
+  if (!min || !max || max < min || sectionCount < 1) return length;
+  const perSection = Math.round((min + max) / 2 / sectionCount / 50) * 50;
+  return `${length}. An article under ${min} words is unfinished. Write about ${perSection} words per main section, not counting code and diagrams. Vietnamese needs more words than English for the same content, so aim for the upper half of the range.`;
+}
+
 /** Adds the author's saved writing style examples, when they have any in the article's language. */
 async function withWritingStyle(payload: Record<string, any>, options: AgentOptions): Promise<WriterInput> {
   const context = options.context as { userId?: string; language?: string } | undefined;
@@ -202,12 +212,11 @@ export function withMarkdown(data: ExtendedWriterOutput, markdown: string): Exte
   };
 }
 
-/** Helium's free daily limit is small. When it is used up, the fast model writes the article. Other errors are thrown again. */
-function withoutQuotaModel(err: unknown, options: AgentOptions): AgentOptions {
-  const fallback = resolveModel("fast");
-  const alreadyFast = options.modelOverride !== undefined && resolveModel(options.modelOverride) === fallback;
-  if (classifyAIError(err).category !== "quota_exceeded" || alreadyFast) throw err;
-  console.warn(`[WriterAgent] The chosen model has no quota left. Writing with ${fallback}.`);
+/** A used-up quota or a rejected Claude key must not cost the author the article. Other errors are thrown again. */
+function withReplacementModel(err: unknown, options: AgentOptions): AgentOptions {
+  const fallback = replacementModel(err, options.modelOverride ?? "writer");
+  if (!fallback) throw err;
+  console.warn(`[WriterAgent] The chosen model is not available. Writing with ${fallback}.`);
   options.onModelFallback?.(fallback);
   return { ...options, modelOverride: fallback };
 }
@@ -230,11 +239,13 @@ export class WriterAgent extends BaseAgent<WriterInput, WriterOutput> {
   ): Promise<AgentResult<ExtendedWriterOutput>> {
     const { promptPayload, expectedHeadings } = normalizeWriterExecutionInput(input);
     const payload = await withWritingStyle(promptPayload, options);
-    let result: AgentResult<WriterOutput>;
-    try {
-      result = await super.execute(payload, options);
-    } catch (err) {
-      result = await super.execute(payload, withoutQuotaModel(err, options));
+    let result: AgentResult<WriterOutput> | undefined;
+    for (let current = options; !result; ) {
+      try {
+        result = await super.execute(payload, current);
+      } catch (err) {
+        current = withReplacementModel(err, current);
+      }
     }
 
     if (!WriterAgent.verifyHeadingPreservation(result.data.markdown, expectedHeadings)) {
@@ -275,16 +286,18 @@ export class WriterAgent extends BaseAgent<WriterInput, WriterOutput> {
     const { promptPayload } = normalizeWriterExecutionInput(input);
     const payload = await withWritingStyle(promptPayload, options);
     let started = false;
-    try {
-      const stream = super.executeStream(payload, options);
-      for (let step = await stream.next(); ; step = await stream.next()) {
-        if (step.done) return step.value;
-        started = true;
-        yield step.value;
+    for (let current = options; ; ) {
+      try {
+        const stream = super.executeStream(payload, current);
+        for (let step = await stream.next(); ; step = await stream.next()) {
+          if (step.done) return step.value;
+          started = true;
+          yield step.value;
+        }
+      } catch (err) {
+        if (started) throw err;
+        current = withReplacementModel(err, current);
       }
-    } catch (err) {
-      if (started) throw err;
-      return yield* super.executeStream(payload, withoutQuotaModel(err, options));
     }
   }
 

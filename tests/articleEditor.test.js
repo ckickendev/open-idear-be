@@ -85,7 +85,7 @@ async function main() {
     return article.replace("Speed is important. ", "");
   });
   assert.strictEqual((await edit()).applied, true);
-  assert.deepStrictEqual(requests.map((r) => r.modelOverride), ["quality", "fast"]);
+  assert.deepStrictEqual(requests.map((r) => r.modelOverride), ["quality", "gemini-3.5-flash-lite"]);
   console.log("✓ without quota the fast model edits");
 
   const controller = new AbortController();

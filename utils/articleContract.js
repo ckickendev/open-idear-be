@@ -584,6 +584,36 @@ function normalizeSeoMetadata(seo, fallbackDescription) {
 }
 
 /**
+ * The credit a cover's licence asks for: author, licence and a link to the source.
+ * @param {unknown} image
+ * @returns {{ author?: string, license?: string, attributionUrl?: string }} only the fields that have a value
+ */
+function pickCoverCredit(image) {
+  if (!isPlainObject(image)) return {};
+  const text = (value, max) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
+  const author = text(image.author, 200);
+  const license = text(image.license, 80);
+  const attributionUrl = sanitizeSafeHtmlUrl(image.attributionUrl);
+  return {
+    ...(author && { author }),
+    ...(license && { license }),
+    ...(/^https?:\/\//i.test(attributionUrl) && { attributionUrl }),
+  };
+}
+
+/**
+ * The public `image` of a post whose cover is a URL in its hero instead of a Media document.
+ * @param {Array<Record<string, any> | null | undefined>} heroes the first one with a picture is used
+ * @param {string} [title] used when the picture has no alt text
+ * @returns {{ url: string, description: string, author?: string, license?: string, attributionUrl?: string } | null}
+ */
+function coverFromHero(heroes, title = "") {
+  const image = heroes.map((hero) => hero?.image).find((candidate) => candidate?.src);
+  if (!image) return null;
+  return { url: image.src, description: image.alt || title, ...pickCoverCredit(image) };
+}
+
+/**
  * Validates and reconciles `hero` and `image` cover metadata without assigning URLs to `Post.image` ObjectId.
  * Throws BadRequestException on unsafe URL protocols.
  *
@@ -684,6 +714,7 @@ function normalizeHeroMetadata(heroInput, imageInput, fallbackTitle = "") {
         alt: isPlainObject(srcHero.image) && srcHero.image.alt !== undefined
           ? String(srcHero.image.alt || "").trim().slice(0, 300)
           : String(fallbackTitle || "").trim().slice(0, 300),
+        ...(resolvedSrc ? pickCoverCredit(isPlainObject(srcHero.image) ? srcHero.image : imageInput) : {}),
       };
     }
 
@@ -1036,6 +1067,8 @@ module.exports = {
   sanitizeAiContext,
   normalizeSeoMetadata,
   normalizeHeroMetadata,
+  pickCoverCredit,
+  coverFromHero,
   sanitizePublicAuthor,
   serializePublicPost,
   serializePublicPostList,

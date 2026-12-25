@@ -21,6 +21,7 @@ import { promptRegistry, PromptBuilder } from "../prompt";
 import { BrandVoiceService, type BrandVoiceProfile } from "../brand-voice";
 import {
   OutlineGeneratorInputSchema,
+  SectionVisualSchema,
   type ContentOutline,
   type OutlineGeneratorInput,
   formatAngle,
@@ -32,6 +33,9 @@ import {
 } from "./prompts";
 
 const writingStyleService = require("../../services/writingStyle.services");
+
+const MAX_SEO_DESCRIPTION = 160;
+const MAX_COVER_QUERY = 80;
 
 export class OutlineGeneratorService {
   private isNonFallbackError(err: unknown): boolean {
@@ -137,9 +141,21 @@ export class OutlineGeneratorService {
       Array.isArray(value)
         ? value.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim())
         : [];
-    const { opening: _unchosen, ...rest } = outline;
+    const { opening: _unchosen, seoDescription, coverQuery, ...rest } = outline;
+    const text = (value: unknown): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
+    const description = text(seoDescription);
+    const query = text(coverQuery);
     return {
       ...rest,
+      ...(Array.isArray(rest.sections) && {
+        sections: rest.sections.map(({ visual, ...section }) => {
+          const planned = SectionVisualSchema.safeParse(visual);
+          return planned.success ? { ...section, visual: planned.data } : section;
+        }),
+      }),
+      // A description that is too long would be cut in the middle of a sentence
+      ...(description && description.length <= MAX_SEO_DESCRIPTION && { seoDescription: description }),
+      ...(query && query.length <= MAX_COVER_QUERY && { coverQuery: query }),
       titleOptions: [...new Set([...texts([outline.title]), ...texts(outline.titleOptions)])].slice(0, 5),
       openingOptions: [...new Set(texts(outline.openingOptions))].slice(0, 3),
     };
