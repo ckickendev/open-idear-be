@@ -42,6 +42,9 @@ const shopProductService = require("./shopProduct.services");
 const shopOrderService = require("./shopOrder.services");
 const shopAnalyticsService = require("./shopAnalytics.services");
 const globalSearchService = require("./globalSearch.services");
+const connectorKeyService = require("./connectorKey.services");
+const connectorArticleService = require("./connectorArticle.services");
+const writingStyleService = require("./writingStyle.services");
 
 module.exports = {
   userService,
@@ -87,4 +90,7 @@ module.exports = {
   shopOrderService,
   shopAnalyticsService,
   globalSearchService,
+  connectorKeyService,
+  connectorArticleService,
+  writingStyleService,
 };

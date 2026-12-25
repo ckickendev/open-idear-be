@@ -17,8 +17,6 @@ require("dotenv").config();
 const { imageSearchService, MockTechnicalStockProvider } = require("../services/imageSearch.service");
 const { imageImportService } = require("../services/imageImport.service");
 const { unsplashProvider } = require("../services/imageSearch/unsplash.provider");
-const { pexelsProvider } = require("../services/imageSearch/pexels.provider");
-const { wikimediaProvider } = require("../services/imageSearch/wikimedia.provider");
 const { mediaSearchLimiter } = require("../middlewares/mediaRateLimit.middleware");
 const AIController = require("../controllers/ai.controller");
 

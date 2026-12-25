@@ -16,9 +16,7 @@ const {
   ShopOrderController,
 } = require("../controllers");
 const {
-  shopAnalyticsService,
   shopOrderService,
-  shopProductService,
 } = require("../services");
 const {
   ShopOrder,
@@ -26,7 +24,6 @@ const {
   ShopCategory,
   ShopAnalyticsEvent,
   User,
-  Post,
 } = require("../models");
 
 async function runTests() {

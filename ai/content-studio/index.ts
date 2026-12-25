@@ -9,3 +9,4 @@ export * from "./content-inventory.service";
 export * from "./idea-generator";
 export * from "./brief-generator";
 export * from "./outline-generator";
+export * from "./article-editor";

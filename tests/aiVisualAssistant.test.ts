@@ -12,7 +12,7 @@
 
 require("dotenv").config();
 const Asset = require("../models/asset.schema");
-import { WriterSchema, VisualTypeEnum, VisualSuggestionSchema } from "../ai/agent/writer.schema";
+import { WriterSchema, VisualTypeEnum } from "../ai/agent/writer.schema";
 const { MockTechnicalStockProvider, ImageSearchService } = require("../services/imageSearch.service");
 const AIController = require("../controllers/ai.controller");
 

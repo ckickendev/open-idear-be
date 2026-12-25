@@ -54,6 +54,34 @@ test("translationChunker — freezes and restores protected blocks safely", () =
   assert.ok(restored.includes("`const x = $1`"));
 });
 
+test("translationChunker — translates image captions and alt text, nothing else in the tag", () => {
+  const image =
+    '<img src="https://cdn.example.com/a.webp" alt="Server rack" data-media-id="m1" data-caption="The `cache` layer &amp; a &quot;hot&quot; node" data-provider="unsplash">';
+  const frozen = freezeProtectedBlocks(`<p>Intro</p>${image}<p>End</p>`);
+  assert.ok(!frozen.text.includes("cdn.example.com"), "Image URL must stay hidden from the model");
+  assert.ok(frozen.text.includes("The `cache` layer"), "Caption must be sent for translation");
+
+  const translated = frozen.text
+    .replace("Server rack", "Tủ máy chủ")
+    .replace(/The `cache` layer.*?node/, 'Lớp <b>`cache`</b> & nút "nóng"');
+  const { restored, missingTokens } = restoreProtectedBlocks(translated, frozen.tokens);
+  assert.deepStrictEqual(missingTokens, []);
+  assert.strictEqual(
+    restored,
+    '<p>Intro</p><img src="https://cdn.example.com/a.webp" alt="Tủ máy chủ" data-media-id="m1" data-caption="Lớp `cache` &amp; nút &quot;nóng&quot;" data-provider="unsplash"><p>End</p>',
+  );
+
+  // The model dropped the captions: the image keeps its original text
+  const dropped = frozen.text.replace(/<figcaption[\s\S]*<\/figcaption>/, "");
+  assert.strictEqual(
+    restoreProtectedBlocks(dropped, frozen.tokens).restored,
+    `<p>Intro</p>${image}<p>End</p>`,
+  );
+
+  // No caption and an empty alt: nothing extra is sent
+  assert.strictEqual(freezeProtectedBlocks('<img src="/a.png" alt="">').text, "[[OI_KEEP_0]]");
+});
+
 test("translationChunker — splits along H2 boundaries and merges small sections", () => {
   const md = [
     "Intro paragraph.",

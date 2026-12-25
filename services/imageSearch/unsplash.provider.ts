@@ -15,7 +15,6 @@
 
 import type {
   ImageSearchProvider,
-  ImageSearchInput,
   ImageSearchOptions,
   ImageSearchResult,
   ImageOrientation,

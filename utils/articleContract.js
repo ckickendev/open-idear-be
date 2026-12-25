@@ -819,6 +819,7 @@ const ARTICLE_HTML_SANITIZE_OPTIONS = {
       "data-attribution-url",
       "data-provider",
       "data-caption",
+      "data-size",
       "data-unsafe-remove",
     ],
     ol: [...COMMON_HTML_GLOBAL_ATTRS, "start", "type", "reversed"],
@@ -893,6 +894,10 @@ const ARTICLE_HTML_SANITIZE_OPTIONS = {
         } else {
           delete nextAttribs["data-attribution-url"];
         }
+      }
+      // Same sizes as open-idear/src/lib/security/sanitizeHtml.ts
+      if (!["small", "medium"].includes(attribs["data-size"])) {
+        delete nextAttribs["data-size"];
       }
       return { tagName: "img", attribs: nextAttribs };
     },

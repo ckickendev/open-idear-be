@@ -28,11 +28,8 @@ const {
   Post,
   PostTranslation,
   ArticleVersion,
-  User,
   Category,
   Tag,
-  Media,
-  Series,
 } = require("../models");
 
 const {
@@ -41,8 +38,6 @@ const {
   calculateReadTime,
   validateSafeImageUrl,
   sanitizeAiContext,
-  normalizeSeoMetadata,
-  normalizeHeroMetadata,
   stripPrivatePostFields,
 } = require("../utils/articleContract");
 

@@ -22,7 +22,6 @@ const {
   toSerializableExecutionContext,
   ExecutionContextValidationError,
   CanonicalPlannerInputSchema,
-  CanonicalPlannerOutputSchema,
   CanonicalOutlineInputSchema,
   CanonicalOutlineOutputSchema,
   CanonicalWriterInputSchema,

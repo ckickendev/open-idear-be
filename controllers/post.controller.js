@@ -17,7 +17,6 @@ function hasPostOwnershipOrAdmin(post, userInfo) {
 }
 const asyncHandler = require("../utils/asyncHandler");
 const { revalidateOnSuccess } = require("../utils/revalidateFrontend");
-const categoryServices = require("../services/category.services");
 const { serializePublicPost } = require("../utils/articleContract");
 
 const extractLocale = (req) => {

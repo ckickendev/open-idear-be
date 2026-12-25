@@ -26,6 +26,10 @@ export interface AgentOptions {
   readonly maxTokensOverride?: number;
   /** Context parameters (Language, Audience, Tone, etc.) */
   readonly context?: Partial<AIContext>;
+  /** Called when the chosen model has no quota left and another one takes over */
+  readonly onModelFallback?: (model: string) => void;
+  /** Streaming Markdown only: continue after the last finished block when the provider breaks off */
+  readonly resumeOnBreak?: boolean;
   /** Optional AbortSignal for cooperative cancellation */
   readonly signal?: AbortSignal;
   /** Verified authenticated userId for rate/concurrency/ownership checks */

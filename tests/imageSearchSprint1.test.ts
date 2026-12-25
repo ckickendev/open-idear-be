@@ -17,7 +17,7 @@
 require("dotenv").config();
 const { UnsplashProvider } = require("../services/imageSearch/unsplash.provider");
 const { MockTechnicalStockProvider, ImageSearchService } = require("../services/imageSearch.service");
-const { buildSearchQuery, cleanSectionHeading, cleanSearchText } = require("../services/imageSearch/searchQueryBuilder");
+const { buildSearchQuery, cleanSectionHeading } = require("../services/imageSearch/searchQueryBuilder");
 const AIController = require("../controllers/ai.controller");
 const { imageGenerationService } = require("../services/imageGeneration.service");
 

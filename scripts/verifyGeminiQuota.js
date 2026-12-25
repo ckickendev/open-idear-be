@@ -18,7 +18,7 @@ console.log(`======================================================\n`);
 
 async function testQuota() {
   const genAI = new GoogleGenerativeAI(apiKey);
-  const testModels = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
+  const testModels = ["gemini-4-carbon", "gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
   let hasFailure = false;
 
   for (const modelName of testModels) {
@@ -28,7 +28,7 @@ async function testQuota() {
       const model = genAI.getGenerativeModel({ model: modelName });
       const result = await model.generateContent({
         contents: [{ role: "user", parts: [{ text: "Respond with: OK" }] }],
-        generationConfig: { maxOutputTokens: 10, temperature: 0.1 },
+        generationConfig: { maxOutputTokens: 1024 },
       });
       const response = result.response;
       const text = response.text().trim();

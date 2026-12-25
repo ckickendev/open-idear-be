@@ -34,6 +34,40 @@ function makeToken(index: number): string {
   return `[[${TOKEN_PREFIX}${index}]]`;
 }
 
+// An <img> stays frozen, but its caption and alt text travel next to its token
+// as <figcaption data-oi-caption="N"> / <figcaption data-oi-alt="N"> so they get
+// translated. If the model drops one, the image simply keeps its original text.
+const IMAGE_TEXT_ATTRS = { caption: "data-caption", alt: "alt" } as const;
+type ImageTextKind = keyof typeof IMAGE_TEXT_ATTRS;
+
+function imageAttrRegex(kind: ImageTextKind): RegExp {
+  return new RegExp(`(\\s${IMAGE_TEXT_ATTRS[kind]}=)(?:"([^"]*)"|'([^']*)')`, "i");
+}
+
+function exposeImageText(token: string, imgTag: string): string {
+  const id = token.match(/\d+/)![0];
+  let exposed = token;
+  for (const kind of Object.keys(IMAGE_TEXT_ATTRS) as ImageTextKind[]) {
+    const match = imgTag.match(imageAttrRegex(kind));
+    const value = (match?.[2] ?? match?.[3] ?? "").trim();
+    if (!/\p{L}/u.test(value)) continue;
+    const safe = value.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    exposed += `<figcaption data-oi-${kind}="${id}">${safe}</figcaption>`;
+  }
+  return exposed;
+}
+
+function toAttributeText(value: string): string {
+  return value
+    .replace(/<[^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/&(?!(?:[a-z]+|#\d+|#x[\da-f]+);)/gi, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 /**
  * Replaces code blocks, TipTap custom NodeViews, <img> tags, inline code, and
  * Markdown link/image URLs with atomic `[[OI_KEEP_N]]` placeholder tokens so
@@ -69,8 +103,13 @@ export function freezeProtectedBlocks(rawContent: string): FrozenContent {
     (match) => store(match),
   );
 
-  // 4. HTML <img> tags (preserves src, data-media-id, data-attribution-url, data-provider, data-caption)
-  text = text.replace(/<img\b[^>]*\/?>/gi, (match) => store(match));
+  // 4. HTML <img> tags (preserves src, data-media-id, data-attribution-url, data-provider)
+  const imageTokens: string[] = [];
+  text = text.replace(/<img\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi, (match) => {
+    const token = store(match);
+    imageTokens.push(token);
+    return token;
+  });
 
   // 5. HTML inline <code>...</code> tags
   text = text.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, (match) => store(match));
@@ -83,6 +122,11 @@ export function freezeProtectedBlocks(rawContent: string): FrozenContent {
     /\]\(((?:https?:\/\/|\/)[^)\s]+)\)/g,
     (_match, url: string) => `](${store(url)})`,
   );
+
+  // 8. Image captions and alt text, added last so the steps above cannot touch them
+  for (const token of imageTokens) {
+    text = text.replace(token, () => exposeImageText(token, tokens.get(token)!));
+  }
 
   return { text, tokens, isHtml };
 }
@@ -100,7 +144,18 @@ export function restoreProtectedBlocks(
     return { restored: translatedText || "", missingTokens: [] };
   }
 
-  let restored = translatedText;
+  // Collect translated captions/alt text and take them out of the article body
+  const imageText = new Map<string, Partial<Record<ImageTextKind, string>>>();
+  let restored = translatedText.replace(
+    /<figcaption\b[^>]*\bdata-oi-(caption|alt)=\\?["'](\d+)\\?["'][^>]*>([\s\S]*?)<\/figcaption>/gi,
+    (_match, kind: string, id: string, value: string) => {
+      const text = toAttributeText(value);
+      if (text) {
+        imageText.set(id, { ...imageText.get(id), [kind.toLowerCase()]: text });
+      }
+      return "";
+    },
+  );
   const missingTokens: string[] = [];
 
   // Build index lookup from numeric ID -> original string
@@ -122,7 +177,17 @@ export function restoreProtectedBlocks(
       const entry = byId.get(id);
       if (!entry) return fullMatch;
       foundIds.add(id);
-      return entry.original;
+      let original = entry.original;
+      const translated = imageText.get(id);
+      if (translated && /^<img\b/i.test(original)) {
+        for (const kind of Object.keys(translated) as ImageTextKind[]) {
+          original = original.replace(
+            imageAttrRegex(kind),
+            (_attr, prefix: string) => `${prefix}"${translated[kind]}"`,
+          );
+        }
+      }
+      return original;
     });
     if (restored === before) break;
   }

@@ -56,7 +56,7 @@ export class ExecutionTask<TInput = any, TOutput = any> implements OrchestratedT
     this.inputSchema = params.inputSchema;
     this.outputSchema = params.outputSchema;
     this.defaultRetryPolicy = params.defaultRetryPolicy;
-    this.defaultModel = params.defaultModel ?? "gemini-2.5-flash";
+    this.defaultModel = params.defaultModel ?? "gemini-3.5-flash-lite";
     this.responseFormat = params.responseFormat ?? "json";
   }
 

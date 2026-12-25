@@ -13,8 +13,7 @@
 // =============================================================================
 
 require("dotenv").config();
-import mongoose, { Types } from "mongoose";
-import { ReadingProgress, readingProgressSchema } from "../models/readingProgress.schema";
+import { readingProgressSchema } from "../models/readingProgress.schema";
 import { ReadingProgressService } from "../services/readingProgress.services";
 const ReadingProgressController = require("../controllers/readingProgress.controller");
 

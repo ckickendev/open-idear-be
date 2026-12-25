@@ -1,5 +1,6 @@
 import type { ExecutionPolicy } from "./types";
 import { type AIConfigScope } from "../config";
+import { SELECTABLE_CONTENT_MODELS } from "../config/models";
 
 /**
  * Registry coordinating named execution policies.
@@ -33,7 +34,8 @@ export class PolicyRegistry {
     // whitelist BOTH the alias and the resolved identifier so that the
     // facade's model-check passes regardless of which string is forwarded.
     const sharedModels = [
-      "fast", "quality", "vision", "default",
+      "fast", "quality", "writer", "vision", "default",
+      ...SELECTABLE_CONTENT_MODELS.map((m) => m.id),
       "gemini-1.5-flash", "gemini-1.5-pro",
       "gemini-2.0-flash", "gemini-2.5-pro",
       "gemini-2.5-flash",
@@ -70,6 +72,7 @@ export class PolicyRegistry {
       budgetCap: 0.80,
       allowStreaming: true,
       temperatureOverride: 0.7,
+      thinkingLevel: "medium",
     });
 
     // 3. Editor Copilot Engine Policy
@@ -122,7 +125,8 @@ export class PolicyRegistry {
       maxAttempts: 2,
       initialDelayMs: 1000,
       backoffMultiplier: 2,
-      timeoutMs: 45000,
+      // Helium gets 1.5x this. Two attempts plus the failover must fit the page's 120s limit
+      timeoutMs: 30000,
       budgetCap: 0.15,
       allowStreaming: false,
       temperatureOverride: 0.7,

@@ -1,9 +1,8 @@
 const mongoose = require("mongoose");
-const { Post, PostTranslation, ArticleVersion, User } = require("../models");
+const { Post, PostTranslation, ArticleVersion } = require("../models");
 const {
   NotFoundException,
   ForbiddenException,
-  BadRequestException,
 } = require("../exceptions");
 const { isAdminUser } = require("../middlewares/auth.middleware");
 const {

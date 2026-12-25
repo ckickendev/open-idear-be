@@ -1,5 +1,4 @@
 const express = require("express");
-const rateLimit = require("express-rate-limit");
 const { Controller } = require("../core");
 const { shopProductService, shopAnalyticsService } = require("../services");
 const { AdminMiddleware } = require("../middlewares/auth.middleware");

@@ -1,6 +1,6 @@
 const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
-const { NotFoundException, BadRequestException, ForbiddenException, ServerException } = require("../exceptions");
+const { NotFoundException, BadRequestException, ForbiddenException } = require("../exceptions");
 const { getEffectivePrice } = require("../utils/coursePricing");
 const { Course, Lesson, Chapter, Review, Enrollment, User, CategoryCourse, Media } = require("../models");
 const { default: slugify } = require("slugify");

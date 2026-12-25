@@ -11,9 +11,8 @@
 // =============================================================================
 
 require("dotenv").config();
-import mongoose from "mongoose";
-import { Collection, collectionSchema } from "../models/collection.schema";
-import { CollectionItem, collectionItemSchema } from "../models/collectionItem.schema";
+import { collectionSchema } from "../models/collection.schema";
+import { collectionItemSchema } from "../models/collectionItem.schema";
 import { CollectionService } from "../services/collection.services";
 const CollectionController = require("../controllers/collection.controller");
 

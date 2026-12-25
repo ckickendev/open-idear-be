@@ -57,7 +57,6 @@ class CategoryController extends Controller {
         }
 
         const category = await categorieService.getCategoryBySlug(slug);
-        console.log("getCategoryBySlug category:", category);
 
         if (!category) {
             return res.status(404).json({ message: "Category not found" });

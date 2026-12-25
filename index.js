@@ -145,6 +145,8 @@ const {
   ShopOrderController,
   ShopAnalyticsController,
   SearchController,
+  ConnectorController,
+  WritingStyleController,
 } = require("./controllers/index.js");
 
 const AppServer = require("./functions/appServer");
@@ -189,6 +191,8 @@ const app = new AppServer(
     new ShopOrderController(),
     new ShopAnalyticsController(),
     new SearchController(),
+    new ConnectorController(),
+    new WritingStyleController(),
   ],
   instanceConfig
 );

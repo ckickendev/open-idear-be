@@ -24,6 +24,9 @@ const {
   VisualClassifierService,
 } = require("../ai/visual-intelligence/visualClassifier.service");
 const { batchVisualService } = require("../services/batchVisual.service");
+const { imageGeneratorRegistry } = require("../ai/image/imageGenerator.registry");
+const { imageSearchService } = require("../services/imageSearch.service");
+const sharp = require("sharp");
 const { visualAnalyticsService } = require("../services/visualAnalytics.service");
 const AIController = require("../controllers/ai.controller");
 
@@ -57,6 +60,21 @@ async function runTests() {
   }
 
   // ─── TEST 1: Decision Rules & Canonical Visual Decision Types ──────────────
+  imageSearchService.search = async () => [{ url: "https://images.unsplash.com/photo-found" }];
+  // Fake provider: these tests must not depend on Google or Pollinations being up
+  imageGeneratorRegistry.register({
+    id: "gemini-imagen",
+    displayName: "Fake Gemini",
+    isAvailable: true,
+    generate: async (req: any) => ({
+      buffer: await sharp({ create: { width: 32, height: 18, channels: 3, background: "#336699" } }).png().toBuffer(),
+      mimeType: "image/png",
+      revisedPrompt: req.prompt,
+      model: "gemini-fake-image",
+      seed: req.seed ?? 1,
+    }),
+  });
+
   await test("Decision Engine classifies all 6 active visual types correctly", () => {
     // 1. Product Review -> SEARCH_IMAGE
     const productRec = visualClassifierService.classifySection(
@@ -227,6 +245,25 @@ A detailed system architecture view of Redis cluster master and replica caching 
       "Second section with near-duplicate concept must reuse first section's image"
     );
     assert(item2.isReused === true, "Item 2 must be marked as isReused: true");
+  });
+
+  await test("Batch Mode leaves a section unchanged when no image can be found or made", async () => {
+    const search = imageSearchService.search;
+    const generator = imageGeneratorRegistry.getActive();
+    imageSearchService.search = async () => [];
+    imageGeneratorRegistry.register({ ...generator, generate: async () => { throw new Error("down"); } });
+    try {
+      const result = await batchVisualService.executeBatchPipeline({
+        markdown: "## Developer Laptop Review\nHardware specs and chassis build quality.\n\n## Payment System Architecture\nTopology of services and broker pipelines.",
+        userId: "author-no-image-test",
+      });
+      assert(result.skipped === 2, `Expected 2 skipped sections, got ${result.skipped}`);
+      assert(!result.updatedMarkdown.includes("!["), "No image may be inserted");
+      assert(result.updatedMarkdown.includes("broker pipelines"), "Section text must stay");
+    } finally {
+      imageSearchService.search = search;
+      imageGeneratorRegistry.register(generator);
+    }
   });
 
   // ─── TEST 7: Telemetry: All 8 Visual Lifecycle Events ───────────────────────

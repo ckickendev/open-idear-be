@@ -1,7 +1,7 @@
 import type { ExecutionContext, ExecutionResult, ExecutionMiddleware, ExecutionStage } from "./types";
 import { aiRuntime } from "../runtime";
 import { providerRegistry } from "../provider";
-import { getModelFallbacks, resolveModel } from "../config/models";
+import { getModelFallbacks, resolveModel, getModelTimeoutMs } from "../config/models";
 import { classifyAIError, executeWithRetryPolicy } from "./retryPolicy";
 
 /**
@@ -98,7 +98,8 @@ export class ExecutionPipeline {
             ...(context.temperature !== undefined && { temperature: context.temperature }),
             ...(context.maxOutputTokens !== undefined && { maxOutputTokens: context.maxOutputTokens }),
             ...(signal !== undefined && { signal }),
-            timeoutMs: policy.timeoutMs,
+            ...(policy.thinkingLevel !== undefined && { thinkingLevel: policy.thinkingLevel }),
+            timeoutMs: getModelTimeoutMs(modelToUse, policy.timeoutMs),
           };
 
           return await aiRuntime.executeRequest<any>(
@@ -113,6 +114,7 @@ export class ExecutionPipeline {
 
         try {
           const primaryModel = resolveModel(context.model);
+          const primaryTimeoutMs = getModelTimeoutMs(primaryModel, policy.timeoutMs);
           let result: { data: any; text: string; usage?: any };
 
           try {
@@ -122,8 +124,8 @@ export class ExecutionPipeline {
                 maxAttempts: policy.maxAttempts,
                 initialDelayMs: policy.initialDelayMs,
                 backoffMultiplier: policy.backoffMultiplier,
-                attemptTimeoutMs: policy.timeoutMs,
-                maxTotalDurationMs: Math.max(policy.timeoutMs, policy.timeoutMs * policy.maxAttempts),
+                attemptTimeoutMs: primaryTimeoutMs,
+                maxTotalDurationMs: Math.max(primaryTimeoutMs, primaryTimeoutMs * policy.maxAttempts),
                 signal: context.signal,
                 concurrency: {
                   userId: context.userId || context.user?.id,
@@ -162,8 +164,8 @@ export class ExecutionPipeline {
                 ({ signal }) => runSingleModelCall(fallbackModel, signal),
                 {
                   maxAttempts: 1,
-                  attemptTimeoutMs: policy.timeoutMs,
-                  maxTotalDurationMs: policy.timeoutMs,
+                  attemptTimeoutMs: getModelTimeoutMs(fallbackModel, policy.timeoutMs),
+                  maxTotalDurationMs: getModelTimeoutMs(fallbackModel, policy.timeoutMs),
                   signal: context.signal,
                   concurrency: {
                     userId: context.userId || context.user?.id,

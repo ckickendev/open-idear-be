@@ -139,7 +139,7 @@ async function runTests() {
 
     // Series.posts references Post / post
     const seriesSchema = Series.schema;
-    const seriesPostsRef = (seriesSchema.path("posts") as any)?.caster?.options?.ref;
+    const seriesPostsRef = (seriesSchema.path("posts") as any)?.embeddedSchemaType?.options?.ref;
     assert(["Post", "post"].includes(seriesPostsRef), `Series.posts array must reference 'Post' or 'post', got: ${seriesPostsRef}`);
   });
 

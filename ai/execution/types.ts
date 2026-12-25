@@ -1,5 +1,6 @@
 import type { AIMessage, TokenUsage } from "../provider/types";
 import type { AIConfigScope } from "../config";
+import type { ThinkingLevel } from "../config/models";
 import type { ZodSchema } from "zod";
 
 /**
@@ -16,6 +17,8 @@ export interface ExecutionPolicy {
   readonly budgetCap: number; // max cost in USD
   readonly allowStreaming: boolean;
   readonly temperatureOverride?: number | undefined;
+  /** Reasoning depth for models that support it. The provider uses "low" when omitted. */
+  readonly thinkingLevel?: ThinkingLevel | undefined;
 }
 
 /**

@@ -20,6 +20,9 @@
 require("dotenv").config();
 const { visualClassifierService } = require("../ai/visual-intelligence/visualClassifier.service");
 const { batchVisualService } = require("../services/batchVisual.service");
+const { imageGeneratorRegistry } = require("../ai/image/imageGenerator.registry");
+const { imageSearchService } = require("../services/imageSearch.service");
+const sharp = require("sharp");
 const { visualAnalyticsService } = require("../services/visualAnalytics.service");
 const AIController = require("../controllers/ai.controller");
 
@@ -53,6 +56,21 @@ async function runTests() {
   }
 
   // ─── TEST 1: Decision Engine Rules (All 7 Visual Types) ─────────────────────
+  imageSearchService.search = async () => [{ url: "https://images.unsplash.com/photo-found" }];
+  // Fake provider: these tests must not depend on Google or Pollinations being up
+  imageGeneratorRegistry.register({
+    id: "gemini-imagen",
+    displayName: "Fake Gemini",
+    isAvailable: true,
+    generate: async (req: any) => ({
+      buffer: await sharp({ create: { width: 32, height: 18, channels: 3, background: "#336699" } }).png().toBuffer(),
+      mimeType: "image/png",
+      revisedPrompt: req.prompt,
+      model: "gemini-fake-image",
+      seed: req.seed ?? 1,
+    }),
+  });
+
   await test("Decision Engine: Architecture -> diagram / illustration", () => {
     const rec1 = visualClassifierService.classifySection("Kafka Event Flow", "Explains partition brokers and producer-consumer topology.");
     assert(rec1.visualType === "diagram", `Kafka Event Flow must be 'diagram', got '${rec1.visualType}'`);

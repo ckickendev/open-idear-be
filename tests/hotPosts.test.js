@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { MemoryCache, memoryCache } = require("../utils/cache");
+const { MemoryCache } = require("../utils/cache");
 const postService = require("../services/post.services");
 
 console.log("Running Hot Posts & Hot Score Test Suite...\n");

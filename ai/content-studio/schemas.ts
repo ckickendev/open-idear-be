@@ -180,7 +180,98 @@ export const CONTENT_BRIEF_LIMITS = {
   MAX_LENGTH_SPEC_LENGTH: 200,
   MAX_CATEGORY_LENGTH: 200,
   MAX_OBJECTIVE_LENGTH: 500,
+  MAX_ANGLE_FIELD_LENGTH: 500,
+  MAX_AUTHOR_INPUT_LENGTH: 4000,
 } as const;
+
+/** How the article is built. The structure for each one is in content-studio-outline.v1.md. */
+export const ARTICLE_FORMATS = [
+  "Buying guide",
+  "Comparison",
+  "Tutorial",
+  "Myth-busting",
+  "Story",
+  "Explainer",
+  "Top list",
+  "News",
+] as const;
+export type ArticleFormat = (typeof ARTICLE_FORMATS)[number];
+
+const DEFAULT_FORMAT_BY_CONTENT_TYPE: Record<ContentType, ArticleFormat> = {
+  guide: "Explainer",
+  comparison: "Comparison",
+  tutorial: "Tutorial",
+  explainer: "Explainer",
+  listicle: "Top list",
+  case_study: "Story",
+  news: "News",
+};
+
+export function resolveArticleFormat(format: unknown, contentType?: string): ArticleFormat {
+  return (
+    ARTICLE_FORMATS.find((f) => f === format) ??
+    DEFAULT_FORMAT_BY_CONTENT_TYPE[contentType as ContentType] ??
+    "Explainer"
+  );
+}
+
+const AuthorInputSchema = z
+  .string()
+  .trim()
+  .max(CONTENT_BRIEF_LIMITS.MAX_AUTHOR_INPUT_LENGTH)
+  .optional();
+
+const AngleFieldSchema = z
+  .string()
+  .trim()
+  .max(CONTENT_BRIEF_LIMITS.MAX_ANGLE_FIELD_LENGTH)
+  .optional()
+  .default("");
+
+export const ContentAngleSchema = z.object({
+  reader: AngleFieldSchema,
+  question: AngleFieldSchema,
+  opinion: AngleFieldSchema,
+  surprise: AngleFieldSchema,
+});
+export type ContentAngle = z.infer<typeof ContentAngleSchema>;
+
+/** Cleans an AI-written angle, which may have missing, empty or overlong fields. */
+export function normalizeAngle(raw: unknown): ContentAngle {
+  const source = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const field = (key: string) =>
+    typeof source[key] === "string"
+      ? (source[key] as string).trim().slice(0, CONTENT_BRIEF_LIMITS.MAX_ANGLE_FIELD_LENGTH).trim()
+      : "";
+  return {
+    reader: field("reader"),
+    question: field("question"),
+    opinion: field("opinion"),
+    surprise: field("surprise"),
+  };
+}
+
+/** Keeps only lines that leave the facts to the author. */
+export function normalizeInputStarters(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((line): line is string => typeof line === "string" && /_{2,}/.test(line))
+    .map((line) => line.replace(/\s+/g, " ").replace(/_{2,}/g, "___").trim().slice(0, 240))
+    .slice(0, 7);
+}
+
+/** Describes the angle to the outline and writer prompts. Empty when nothing is filled in. */
+export function formatAngle(angle?: Partial<ContentAngle>): string {
+  if (!angle) return "";
+  return [
+    angle.reader && `- Written for: ${angle.reader}`,
+    angle.question && `- Their question: ${angle.question}`,
+    angle.opinion && `- Our opinion: ${angle.opinion}`,
+    angle.surprise && `- What will surprise them: ${angle.surprise}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 export const ContentBriefSchema = z.object({
   targetAudience: z
@@ -206,12 +297,19 @@ export const ContentBriefSchema = z.object({
   length: z.string().trim().min(1).max(CONTENT_BRIEF_LIMITS.MAX_LENGTH_SPEC_LENGTH),
   category: z.string().trim().min(1).max(CONTENT_BRIEF_LIMITS.MAX_CATEGORY_LENGTH),
   objective: z.string().trim().min(1).max(CONTENT_BRIEF_LIMITS.MAX_OBJECTIVE_LENGTH),
+  format: z.enum(ARTICLE_FORMATS).optional(),
+  angle: ContentAngleSchema.optional(),
+  /** The author's own experience, results, prices or opinion. Never written by the AI. */
+  authorInput: AuthorInputSchema,
+  /** Lines with blanks (___) for the author to complete. Only returned, never used by the AI. */
+  inputStarters: z.array(z.string()).optional(),
 });
 export type ContentBrief = z.infer<typeof ContentBriefSchema>;
 
 export const GenerateBriefInputSchema = z.object({
   idea: ContentIdeaSchema,
   existingCategories: z.array(z.string()).optional(),
+  authorInput: AuthorInputSchema,
   language: z.enum(["en", "vi"]).optional().default("en"),
 });
 export type GenerateBriefInput = z.infer<typeof GenerateBriefInputSchema>;
@@ -236,6 +334,11 @@ export const ContentOutlineSchema = z.object({
   sections: z.array(OutlineSectionSchema),
   conclusion: z.string(),
   faq: z.array(OutlineFaqItemSchema).optional().default([]),
+  /** Suggestions for the author to choose from. Not sent to the writer. */
+  titleOptions: z.array(z.string()).optional(),
+  openingOptions: z.array(z.string()).optional(),
+  /** The opening the author chose or wrote. The article starts with it. */
+  opening: z.string().max(2000).optional(),
 });
 export type ContentOutline = z.infer<typeof ContentOutlineSchema>;
 

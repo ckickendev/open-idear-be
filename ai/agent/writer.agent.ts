@@ -17,7 +17,7 @@
 import { BaseAgent } from "./base.agent";
 import { WriterSchema, type WriterOutput } from "./writer.schema";
 import type { PlannerOutline } from "./planner.schema";
-import type { ContentBrief, ContentOutline } from "../content-studio/schemas";
+import { formatAngle, type ContentBrief, type ContentOutline } from "../content-studio/schemas";
 import { ContentStructureService, type ArticleBlock } from "../content/contentStructure.service";
 import {
   evidenceValidationService,
@@ -26,8 +26,11 @@ import {
 } from "../research";
 import type { AgentOptions, AgentResult } from "./types";
 import type { TokenUsage } from "../provider/types";
+import { classifyAIError } from "../execution/retryPolicy";
+import { resolveModel } from "../config/models";
 const { marked } = require("marked");
 const { sanitizeArticleHtml } = require("../../utils/articleContract");
+const writingStyleService = require("../../services/writingStyle.services");
 
 export interface WriterInput extends Record<string, any> {
   /** Canonical structured ContentOutline (preferred) */
@@ -93,9 +96,18 @@ export function normalizeWriterExecutionInput(input: WriterInput): {
         `Category: ${brief.category}`,
         `Objective: ${brief.objective}`
       );
+      if (brief.format) structuredDirectives.push(`Format: ${brief.format}`);
+      const angle = formatAngle(brief.angle);
+      if (angle) structuredDirectives.push(`ANGLE (build the article around this):\n${angle}`);
+      if (brief.authorInput?.trim()) {
+        structuredDirectives.push(`AUTHOR'S INPUT (use it, and add nothing to it):\n${brief.authorInput.trim()}`);
+      }
     }
     if (outline.introduction) {
       structuredDirectives.push(`Required Introduction Direction: ${outline.introduction}`);
+    }
+    if (outline.opening?.trim()) {
+      structuredDirectives.push(`CHOSEN OPENING (use unchanged as the first paragraph):\n${outline.opening.trim()}`);
     }
     if (outline.conclusion) {
       structuredDirectives.push(`Required Conclusion Direction: ${outline.conclusion}`);
@@ -159,6 +171,47 @@ export function normalizeWriterExecutionInput(input: WriterInput): {
   };
 }
 
+/** Adds the author's saved writing style examples, when they have any in the article's language. */
+async function withWritingStyle(payload: Record<string, any>, options: AgentOptions): Promise<WriterInput> {
+  const context = options.context as { userId?: string; language?: string } | undefined;
+  const style: string = await writingStyleService.getPromptBlock(
+    options.userId || context?.userId,
+    context?.language || payload.language || "en"
+  );
+  if (!style) return payload;
+  return {
+    ...payload,
+    additionalInstructions: [payload.additionalInstructions?.trim(), style].filter(Boolean).join("\n\n"),
+  };
+}
+
+const toArticleBlocks = (markdown: string): ArticleBlock[] =>
+  ContentStructureService.buildArticleStructure({ markdown }).blocks as ArticleBlock[];
+const toArticleHtml = (markdown: string): string => sanitizeArticleHtml(marked.parse(markdown));
+
+/** The same article with new Markdown: everything derived from the text is rebuilt. */
+export function withMarkdown(data: ExtendedWriterOutput, markdown: string): ExtendedWriterOutput {
+  const wordCount = markdown.split(/\s+/).filter(Boolean).length;
+  return {
+    ...data,
+    markdown,
+    wordCount,
+    estimatedReadingTime: Math.max(1, Math.ceil(wordCount / 225)),
+    ...(data.blocks !== undefined && { blocks: toArticleBlocks(markdown) }),
+    ...(data.html !== undefined && { html: toArticleHtml(markdown) }),
+  };
+}
+
+/** Helium's free daily limit is small. When it is used up, the fast model writes the article. Other errors are thrown again. */
+function withoutQuotaModel(err: unknown, options: AgentOptions): AgentOptions {
+  const fallback = resolveModel("fast");
+  const alreadyFast = options.modelOverride !== undefined && resolveModel(options.modelOverride) === fallback;
+  if (classifyAIError(err).category !== "quota_exceeded" || alreadyFast) throw err;
+  console.warn(`[WriterAgent] The chosen model has no quota left. Writing with ${fallback}.`);
+  options.onModelFallback?.(fallback);
+  return { ...options, modelOverride: fallback };
+}
+
 export class WriterAgent extends BaseAgent<WriterInput, WriterOutput> {
   readonly name = "WriterAgent";
   protected readonly defaultModel = "writer";
@@ -176,7 +229,13 @@ export class WriterAgent extends BaseAgent<WriterInput, WriterOutput> {
     options: AgentOptions = {}
   ): Promise<AgentResult<ExtendedWriterOutput>> {
     const { promptPayload, expectedHeadings } = normalizeWriterExecutionInput(input);
-    const result = await super.execute(promptPayload as WriterInput, options);
+    const payload = await withWritingStyle(promptPayload, options);
+    let result: AgentResult<WriterOutput>;
+    try {
+      result = await super.execute(payload, options);
+    } catch (err) {
+      result = await super.execute(payload, withoutQuotaModel(err, options));
+    }
 
     if (!WriterAgent.verifyHeadingPreservation(result.data.markdown, expectedHeadings)) {
       throw new Error(`Validation failed for ${this.name} response output semantics.`);
@@ -184,12 +243,8 @@ export class WriterAgent extends BaseAgent<WriterInput, WriterOutput> {
 
     let enrichedData: ExtendedWriterOutput = result.data;
     if (input.includeBlocks || input.includeHtml) {
-      const blocks = input.includeBlocks
-        ? (ContentStructureService.buildArticleStructure({ markdown: result.data.markdown }).blocks as ArticleBlock[])
-        : undefined;
-      const html = input.includeHtml
-        ? sanitizeArticleHtml(marked.parse(result.data.markdown))
-        : undefined;
+      const blocks = input.includeBlocks ? toArticleBlocks(result.data.markdown) : undefined;
+      const html = input.includeHtml ? toArticleHtml(result.data.markdown) : undefined;
 
       enrichedData = {
         ...result.data,
@@ -218,7 +273,19 @@ export class WriterAgent extends BaseAgent<WriterInput, WriterOutput> {
     options: AgentOptions = {}
   ): AsyncGenerator<string, TokenUsage, undefined> {
     const { promptPayload } = normalizeWriterExecutionInput(input);
-    return yield* super.executeStream(promptPayload as WriterInput, options);
+    const payload = await withWritingStyle(promptPayload, options);
+    let started = false;
+    try {
+      const stream = super.executeStream(payload, options);
+      for (let step = await stream.next(); ; step = await stream.next()) {
+        if (step.done) return step.value;
+        started = true;
+        yield step.value;
+      }
+    } catch (err) {
+      if (started) throw err;
+      return yield* super.executeStream(payload, withoutQuotaModel(err, options));
+    }
   }
 
   /**

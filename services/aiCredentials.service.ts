@@ -38,7 +38,7 @@ export const CREDENTIAL_PROVIDERS: readonly CredentialProviderMeta[] = [
     provider: "gemini",
     label: "Google Gemini",
     category: "llm",
-    description: "Powers Gemini 2.5 Pro, 3.5 Flash, outlines, translation, SEO, and charts.",
+    description: "Powers Gemini Carbon, Helium and Flash Lite: articles, outlines, translation, SEO, and charts.",
     envKey: "GEMINI_API_KEY",
     docsUrl: "https://aistudio.google.com/apikey",
     placeholder: "AIzaSy...",

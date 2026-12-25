@@ -38,6 +38,7 @@ export class FallbackStrategy {
         ? [preferredProviderId, ...rawProviderIds.filter((id) => id !== preferredProviderId)]
         : rawProviderIds;
 
+    let firstError: Error | undefined;
     let lastError: Error | undefined;
 
     for (let i = 0; i < providerIds.length; i++) {
@@ -47,7 +48,13 @@ export class FallbackStrategy {
         return await executeFn(provider);
       } catch (err: any) {
         lastError = err;
+        firstError ??= err;
         const classified = classifyAIError(err);
+        // A backup provider with a missing or rejected key must not hide why the
+        // provider the author chose failed: that failure is usually temporary.
+        if (i > 0 && classified.category === "auth_error") {
+          throw firstError;
+        }
         const hasNext = i < providerIds.length - 1;
         if (!classified.failoverEligible || !hasNext) {
           throw err;

@@ -15,9 +15,6 @@ import {
   aiFeatureRegistry,
   AIFeatureRegistry,
   type AIFeatureId,
-  type AIFeatureCategory,
-  type AIFeatureDefinition,
-  AI_FEATURE_IDS,
   AI_FEATURE_CATEGORIES,
 } from "../ai/feature";
 

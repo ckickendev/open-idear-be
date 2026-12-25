@@ -230,6 +230,8 @@ export class ImageGenerationService {
       const candidates = await Asset.find({
         del_flag: 0,
         type: "ai",
+        // Older placeholders drawn by code, not by an AI model
+        model: { $not: /-vector-fallback$/ },
         $or: [{ createdBy: userId }, { ownerId: userId }],
       })
         .sort({ createdAt: -1 })

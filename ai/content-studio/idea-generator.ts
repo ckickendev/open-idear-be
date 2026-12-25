@@ -9,11 +9,11 @@
 // =============================================================================
 
 import {
-  aiExecutionFacade,
   classifyAIError,
   ConcurrencyLimitError,
   executeProviderWithPolicy,
 } from "../execution";
+import { executePlanning } from "./planning-execution";
 import { providerRegistry } from "../provider";
 import { promptRegistry, PromptBuilder } from "../prompt";
 import { BrandVoiceService, type BrandVoiceProfile } from "../brand-voice";
@@ -29,7 +29,6 @@ import {
 } from "./schemas";
 import {
   contentInventoryService,
-  type ArticleInventorySummary,
 } from "./content-inventory.service";
 
 export interface GenerateIdeasResult {
@@ -92,9 +91,10 @@ export class IdeaGeneratorService {
     const intelligenceContext = intelligence?.summary || "None";
 
     let rawIdeas: ContentIdea[] = [];
+    let lastError: any;
 
     try {
-      const facadeResult = await aiExecutionFacade.execute<{ ideas: ContentIdea[] }>({
+      const facadeResult = await executePlanning<{ ideas: ContentIdea[] }>({
         scope: "content_studio",
         featureId: "content_studio_ideas",
         promptName: CONTENT_STUDIO_IDEAS_PROMPT_NAME,
@@ -113,45 +113,50 @@ export class IdeaGeneratorService {
         ...(options.brandVoice !== undefined ? { brandVoice: options.brandVoice } : {}),
         ...(options.brandVoiceId !== undefined ? { brandVoiceId: options.brandVoiceId } : {}),
         responseFormat: "json",
-        defaultModel: "fast",
       });
 
       if (facadeResult.data && Array.isArray(facadeResult.data.ideas)) {
-        rawIdeas = facadeResult.data.ideas;
-      } else if (facadeResult.error && this.isNonFallbackError(facadeResult.error)) {
+        rawIdeas = this.usableIdeas(facadeResult.data.ideas);
+      } else if (facadeResult.error) {
         throw facadeResult.error;
       }
     } catch (err: any) {
       if (this.isNonFallbackError(err)) {
         throw err;
       }
+      lastError = err;
+    }
+
+    // The facade reports a malformed AI reply as a result without data, not as an exception,
+    // so retry whenever there are no usable ideas.
+    if (rawIdeas.length === 0) {
       console.warn(
-        `[IdeaGeneratorService] Facade execution failed (${err.message}), falling back to governed provider call.`
+        `[IdeaGeneratorService] First attempt returned no usable ideas (${lastError?.message?.slice(0, 120) || "empty result"}). Retrying once.`
       );
       try {
-        rawIdeas = await this.fallbackDirectGeneration(
-          topic,
-          contentGoal,
-          numberOfIdeas,
-          categoriesHint,
-          existingTitlesText,
-          intelligenceContext,
-          language,
-          options
+        rawIdeas = this.usableIdeas(
+          await this.retryDirectGeneration(
+            topic,
+            contentGoal,
+            numberOfIdeas,
+            categoriesHint,
+            existingTitlesText,
+            intelligenceContext,
+            language,
+            options
+          )
         );
-      } catch (directErr: any) {
-        if (this.isNonFallbackError(directErr)) {
-          throw directErr;
+      } catch (retryErr: any) {
+        if (this.isNonFallbackError(retryErr)) {
+          throw retryErr;
         }
-        console.warn(
-          `[IdeaGeneratorService] Governed fallback call failed (${directErr.message}), using strategic fallback ideas.`
-        );
-        rawIdeas = this.generateStrategicFallbackIdeas(topic, contentGoal, numberOfIdeas);
+        lastError = retryErr;
       }
     }
 
-    if (!rawIdeas || rawIdeas.length === 0) {
-      rawIdeas = this.generateStrategicFallbackIdeas(topic, contentGoal, numberOfIdeas);
+    // Never substitute template ideas: they lead to generic articles and hide the failure
+    if (rawIdeas.length === 0) {
+      throw this.ideasUnavailableError(lastError);
     }
 
     // 3. Post-process ideas: strategic role, next-logical recommendation, internal linking & duplicate checks
@@ -251,7 +256,24 @@ export class IdeaGeneratorService {
     };
   }
 
-  private async fallbackDirectGeneration(
+  private usableIdeas(ideas: ContentIdea[]): ContentIdea[] {
+    return ideas.filter((idea) => typeof idea?.title === "string" && idea.title.trim());
+  }
+
+  private ideasUnavailableError(cause: unknown): Error {
+    const { category } = classifyAIError(cause);
+    const busy = category === "service_unavailable" || category === "rate_limited" || category === "timeout";
+    return Object.assign(
+      new Error(
+        busy
+          ? "The AI service is busy right now. Please wait a moment and try again."
+          : "The AI did not return usable ideas, even after a retry. Please try again."
+      ),
+      { status: busy ? 503 : 502, code: "IDEAS_UNAVAILABLE", cause }
+    );
+  }
+
+  private async retryDirectGeneration(
     topic: string,
     goal: string,
     count: number,
@@ -330,7 +352,7 @@ export class IdeaGeneratorService {
           messages,
           {
             temperature: 0.7,
-            maxOutputTokens: 3000,
+            maxOutputTokens: 8192,
             signal,
           }
         ),
@@ -345,149 +367,12 @@ export class IdeaGeneratorService {
           featureId: "content_studio_ideas",
           provider: provider.id,
           model: "fast",
-          operation: "ideas_fallback",
+          operation: "ideas_retry",
         },
       }
     );
 
     return Array.isArray(response.data?.ideas) ? response.data.ideas : [];
-  }
-
-  private generateStrategicFallbackIdeas(
-    topic: string,
-    _goal: string,
-    count: number
-  ): ContentIdea[] {
-    // Generic dynamic topic fallback (zero fabricated existing inventory claims)
-    const genericTemplates: Array<Omit<ContentIdea, "id">> = [
-      {
-        title: `Comprehensive Guide to ${topic}: Architecture & Best Practices`,
-        hook: `A definitive foundational guide covering core concepts, real-world patterns, and mental models for ${topic}.`,
-        contentType: "guide",
-        category: "Technology",
-        targetAudience: "Software Engineers & Tech Leads",
-        difficulty: "intermediate",
-        searchIntent: "informational",
-        keywords: [topic, "Architecture", "Best Practices", "Foundations"],
-        contentRole: "pillar",
-        contentRelationship: "content_gap",
-        isNextLogicalArticle: true,
-        nextLogicalReason: `Cornerstone pillar asset to establish primary topical authority for ${topic}.`,
-      },
-      {
-        title: `Common Anti-Patterns and Costly Mistakes in ${topic}`,
-        hook: `Identify subtle architectural traps, performance degradation points, and maintenance nightmares before they reach production.`,
-        contentType: "explainer",
-        category: "Technology",
-        targetAudience: "Practitioners",
-        difficulty: "intermediate",
-        searchIntent: "informational",
-        keywords: [topic, "Anti-Patterns", "Troubleshooting", "Pitfalls"],
-        contentRole: "supporting",
-        contentRelationship: "content_gap",
-      },
-      {
-        title: `${topic} Performance Benchmarks and Optimization Strategies`,
-        hook: `Practical data-driven profiling techniques to squeeze maximum throughput and efficiency from ${topic}.`,
-        contentType: "guide",
-        category: "Technology",
-        targetAudience: "Advanced Developers",
-        difficulty: "advanced",
-        searchIntent: "informational",
-        keywords: [topic, "Performance", "Benchmarks", "Optimization"],
-        contentRole: "supporting",
-        contentRelationship: "content_gap",
-      },
-      {
-        title: `Comparing Top Frameworks & Alternatives for ${topic}`,
-        hook: `An objective evaluation matrix analyzing trade-offs, developer experience, and long-term ecosystem health.`,
-        contentType: "comparison",
-        category: "Technology",
-        targetAudience: "Decision Makers & Architects",
-        difficulty: "intermediate",
-        searchIntent: "commercial",
-        keywords: [topic, "Comparison", "Trade-Offs", "Evaluation"],
-        contentRole: "supporting",
-        contentRelationship: "comparison",
-      },
-      {
-        title: `Step-by-Step Production Deployment Tutorial for ${topic}`,
-        hook: `From local development to zero-downtime production deployment with automated monitoring and resilience.`,
-        contentType: "tutorial",
-        category: "Technology",
-        targetAudience: "DevOps & Fullstack Engineers",
-        difficulty: "intermediate",
-        searchIntent: "informational",
-        keywords: [topic, "Production", "Deployment", "Tutorial"],
-        contentRole: "supporting",
-        contentRelationship: "content_gap",
-      },
-      {
-        title: `The Future of ${topic}: Emerging Trends and Roadmap`,
-        hook: `Where is the ecosystem heading over the next 3 years and how to future-proof your tech stack.`,
-        contentType: "news",
-        category: "Technology",
-        targetAudience: "Tech Enthusiasts & Founders",
-        difficulty: "beginner",
-        searchIntent: "informational",
-        keywords: [topic, "Future Trends", "Ecosystem", "Innovation"],
-        contentRole: "supporting",
-        contentRelationship: "new_topic",
-      },
-      {
-        title: `Real-World Case Study: Scaling ${topic} Under Heavy Load`,
-        hook: `How real engineering teams addressed bottlenecks, latency spikes, and data consistency challenges with ${topic}.`,
-        contentType: "case_study",
-        category: "Technology",
-        targetAudience: "System Architects",
-        difficulty: "advanced",
-        searchIntent: "informational",
-        keywords: [topic, "Case Study", "High Scale", "Reliability"],
-        contentRole: "supporting",
-        contentRelationship: "content_gap",
-      },
-      {
-        title: `Security Checklist & Vulnerability Hardening in ${topic}`,
-        hook: `Crucial configuration guardrails, threat model considerations, and access control patterns.`,
-        contentType: "guide",
-        category: "Technology",
-        targetAudience: "Security Engineers",
-        difficulty: "advanced",
-        searchIntent: "informational",
-        keywords: [topic, "Security", "Hardening", "Threat Model"],
-        contentRole: "supporting",
-        contentRelationship: "content_gap",
-      },
-      {
-        title: `Top 10 Essential Tools & Utilities for ${topic} Developers`,
-        hook: `Supercharge your daily workflow with these highly vetted extensions, CLIs, and profiling instruments.`,
-        contentType: "listicle",
-        category: "Technology",
-        targetAudience: "Developers",
-        difficulty: "beginner",
-        searchIntent: "commercial",
-        keywords: [topic, "Tools", "Developer Experience", "Workflow"],
-        contentRole: "supporting",
-        contentRelationship: "content_gap",
-      },
-      {
-        title: `Migrating to Modern ${topic}: A Pragmatic Transition Blueprint`,
-        hook: `How to decouple legacy components and transition smoothly without disrupting user-facing operations.`,
-        contentType: "guide",
-        category: "Technology",
-        targetAudience: "Engineering Managers",
-        difficulty: "intermediate",
-        searchIntent: "informational",
-        keywords: [topic, "Migration", "Refactoring", "Legacy Upgrade"],
-        contentRole: "supporting",
-        contentRelationship: "content_gap",
-      },
-    ];
-
-    return genericTemplates.slice(0, count).map((t, idx) => ({
-      ...t,
-      id: `generic-idea-${idx + 1}-${Date.now()}`,
-    }));
   }
 }
 

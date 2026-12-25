@@ -1,9 +1,9 @@
 require("ts-node/register");
 const assert = require("assert");
 const mongoose = require("mongoose");
-const { shopOrderService, shopAnalyticsService } = require("../services");
+const { shopOrderService } = require("../services");
 const { ShopOrder, ShopProduct, ShopAnalyticsEvent, Post } = require("../models");
-const { BadRequestException, NotFoundException, ConflictException } = require("../exceptions");
+const { BadRequestException } = require("../exceptions");
 
 async function runTests() {
   console.log("==================================================================");

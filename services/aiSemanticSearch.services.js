@@ -1,5 +1,3 @@
-const crypto = require("crypto");
-const mongoose = require("mongoose");
 const { Service } = require("../core");
 const { MediaAsset } = require("../models");
 const { externalMediaService } = require("../external-media");

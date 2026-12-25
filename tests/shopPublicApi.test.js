@@ -3,7 +3,7 @@ const assert = require("assert");
 const mongoose = require("mongoose");
 const { shopProductService, shopCategoryService } = require("../services");
 const { ShopProduct, ShopCategory } = require("../models");
-const { NotFoundException, BadRequestException } = require("../exceptions");
+const { NotFoundException } = require("../exceptions");
 
 async function runTests() {
   console.log("==================================================================");

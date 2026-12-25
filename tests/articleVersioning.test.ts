@@ -14,7 +14,7 @@
 
 require("dotenv").config();
 import mongoose, { Types } from "mongoose";
-import { Post, ArticleVersion, User } from "../models";
+import { Post, ArticleVersion } from "../models";
 import {
   articleVersionService,
   ArticleVersionService,

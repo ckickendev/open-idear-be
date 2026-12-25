@@ -12,23 +12,64 @@ export const MODEL_ALIASES = {
   /** High-throughput, low-latency: classification, tags, quick utility steps */
   fast: "gemini-3.5-flash-lite",
   /** High-quality reasoning: SEO scoring, quality review, outlining */
-  quality: "gemini-3.5-flash",
-  /** Long-form editorial writing: uses Claude Sonnet when AI_WRITER_PROVIDER=anthropic + ANTHROPIC_API_KEY are set, else Gemini Pro */
-  writer: "gemini-2.5-pro",
+  quality: "gemini-helium",
+  /** Long-form editorial writing: uses Claude Sonnet when AI_WRITER_PROVIDER=anthropic + ANTHROPIC_API_KEY are set, else Gemini Helium */
+  writer: "gemini-helium",
   /** Multimodal: analyzeImage.step, OCR, vision tasks */
-  vision: "gemini-3.5-flash",
+  vision: "gemini-helium",
   /** Default fallback when no alias is specified */
   default: "gemini-3.5-flash-lite",
 } as const;
 
+/**
+ * Models Google has shut down, mapped to the model that replaces them here.
+ * Keeps saved user choices, queued jobs and env overrides working.
+ */
+export const RETIRED_MODELS: Readonly<Record<string, string>> = {
+  "gemini-2.5-pro": "gemini-helium",
+  "gemini-3.5-flash": "gemini-helium",
+  "gemini-2.5-flash": "gemini-3.5-flash-lite",
+  "gemini-2.0-flash": "gemini-3.5-flash-lite",
+  "gemini-1.5-pro": "gemini-helium",
+  "gemini-1.5-flash": "gemini-3.5-flash-lite",
+};
+
 export const MODEL_FALLBACK_CHAIN: Readonly<Record<string, readonly string[]>> = {
-  "gemini-3.5-flash-lite": ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-2.5-flash"],
-  "gemini-3.5-flash": ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite"],
-  "gemini-2.5-pro": ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3-flash-preview"],
-  "claude-sonnet-4-5-20250929": ["gemini-2.5-pro", "gemini-3.5-flash"],
-  "gemini-3-flash-preview": ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"],
-  "gemini-2.5-flash": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
+  "gemini-4-carbon": ["gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+  // Flash Lite first: Helium and 3.8 Flash tend to be overloaded together, and most calls try one fallback
+  "gemini-helium": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+  "gemini-3.8-flash": ["gemini-helium", "gemini-3.5-flash-lite"],
+  "gemini-3.5-flash-lite": ["gemini-3-flash-preview", "gemini-helium"],
+  "gemini-3-flash-preview": ["gemini-3.5-flash-lite", "gemini-helium"],
+  "claude-sonnet-4-5-20250929": ["gemini-helium", "gemini-3.8-flash"],
 } as const;
+
+export type ThinkingLevel = "low" | "medium" | "high";
+
+interface ModelProfile {
+  /** Accepts thinkingLevel. These models think before answering, inside maxOutputTokens */
+  readonly thinking?: boolean;
+  /** Multiplies the caller's timeout, for models that take longer to answer */
+  readonly timeoutFactor?: number;
+  /** Has no free tier, so a quota error usually means billing is off */
+  readonly paidOnly?: boolean;
+}
+
+const MODEL_PROFILES: Readonly<Record<string, ModelProfile>> = {
+  // 2x keeps editor requests under Cloudflare's 100s limit and one article attempt inside the 5 min job lease
+  "gemini-4-carbon": { thinking: true, timeoutFactor: 2, paidOnly: true },
+  "gemini-helium": { thinking: true, timeoutFactor: 1.5 },
+  "gemini-3.8-flash": { thinking: true, timeoutFactor: 1.5 },
+};
+
+export function getModelProfile(modelOrAlias?: string): ModelProfile {
+  return MODEL_PROFILES[resolveModel(modelOrAlias)] || {};
+}
+
+/** Scales a base timeout to the model that will run. */
+export function getModelTimeoutMs(modelOrAlias: string | undefined, baseMs: number): number {
+  return Math.round(baseMs * (getModelProfile(modelOrAlias).timeoutFactor ?? 1));
+}
 
 /**
  * Resolves a semantic alias (e.g., "fast", "writer") to an actual model ID.
@@ -46,12 +87,13 @@ export function resolveModel(alias?: string): string {
     if (preferAnthropic) {
       return process.env.ANTHROPIC_WRITER_MODEL?.trim() || "claude-sonnet-4-5-20250929";
     }
-    return process.env.GEMINI_WRITER_MODEL?.trim() || MODEL_ALIASES.writer;
+    const writer = process.env.GEMINI_WRITER_MODEL?.trim() || MODEL_ALIASES.writer;
+    return RETIRED_MODELS[writer] || writer;
   }
   if (alias in MODEL_ALIASES) {
     return (MODEL_ALIASES as any)[alias];
   }
-  return alias;
+  return RETIRED_MODELS[alias] || alias;
 }
 
 /**
@@ -89,22 +131,22 @@ export const SELECTABLE_CONTENT_MODELS: readonly SelectableContentModel[] = [
     speed: "balanced",
   },
   {
-    id: "gemini-2.5-pro",
-    label: "Gemini 2.5 Pro",
-    shortLabel: "Gemini 2.5 Pro",
+    id: "gemini-4-carbon",
+    label: "Gemini Carbon",
+    shortLabel: "Gemini Carbon",
     provider: "gemini",
-    badge: "Deep Reasoning",
-    description: "Strong technical depth, long research context, and structured hardware/code analysis.",
+    badge: "Strongest",
+    description: "Deepest reasoning for long, technical or research-heavy articles. Slower, and needs a paid API key.",
     speed: "deep",
   },
   {
-    id: "gemini-3.5-flash",
-    label: "Gemini 3.5 Flash",
-    shortLabel: "Gemini 3.5 Flash",
+    id: "gemini-helium",
+    label: "Gemini Helium",
+    shortLabel: "Gemini Helium",
     provider: "gemini",
-    badge: "Balanced",
-    description: "Fast turnaround with solid structure for everyday drafts and quick iterations.",
-    speed: "fast",
+    badge: "Best Balance",
+    description: "Strong writing at good speed for everyday articles, rewrites and edits.",
+    speed: "balanced",
   },
   {
     id: "gemini-3.5-flash-lite",
@@ -136,8 +178,9 @@ export function validateSelectableModelId(rawModel: unknown): {
   if (typeof rawModel !== "string") {
     return { valid: false, error: "model must be a string" };
   }
-  const trimmed = rawModel.trim();
-  if (!trimmed) return { valid: true };
+  const requested = rawModel.trim();
+  if (!requested) return { valid: true };
+  const trimmed = RETIRED_MODELS[requested] || requested;
   if (!ALLOWED_SELECTABLE_MODEL_IDS.has(trimmed)) {
     return {
       valid: false,
@@ -199,7 +242,7 @@ export function getModelFallbacks(modelOrAlias?: string): string[] {
   const primary = resolveModel(modelOrAlias);
   const fallbacks = (MODEL_FALLBACK_CHAIN as Record<string, readonly string[]>)[primary] || [
     "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
+    "gemini-helium",
   ];
   return [primary, ...fallbacks.filter((m) => m !== primary)];
 }

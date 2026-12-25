@@ -1,11 +1,10 @@
 const mongoose = require("mongoose");
 const { Service } = require("../core");
-const { NotFoundException, BadRequestException, ForbiddenException } = require("../exceptions");
+const { NotFoundException, BadRequestException } = require("../exceptions");
 const {
     Lesson,
     Chapter,
     Course,
-    Enrollment,
     LessonIntelligence,
     LearningEvidence,
     ObjectiveMastery,

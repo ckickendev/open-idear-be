@@ -21,17 +21,17 @@ const {
   aiImageGenLimiter,
 } = require("../middlewares/aiRateLimit.middleware");
 const { buildSearchQuery } = require("../services/imageSearch/searchQueryBuilder");
-const { CreateArticlePlanningWorkflow, CreateArticleWorkflow, ArticleTranslationWorkflow, WriterAgent, diagramAgent, PublisherOrchestrator, PublisherCoverImageService, BrandVoiceService, InternalLinkAgent, aiFeatureRegistry, ideaGeneratorService, briefGeneratorService, outlineGeneratorService, contentInventoryService } = require("../ai");
+const { CreateArticlePlanningWorkflow, CreateArticleWorkflow, ArticleTranslationWorkflow, WriterAgent, diagramAgent, PublisherOrchestrator, PublisherCoverImageService, BrandVoiceService, InternalLinkAgent, aiFeatureRegistry, ideaGeneratorService, briefGeneratorService, contentInventoryService } = require("../ai");
 const { outlineAgent, createExecutionContext } = require("../ai/agent");
 const { aiConcurrencyLimiter } = require("../ai/execution");
 const { providerRegistry } = require("../ai/provider");
 const { getSelectableModelsStatus, validateSelectableModelId } = require("../ai/config/models");
 const {
-  workflowCheckpointService,
   workflowJobProcessor,
   toSafeJobStatusView,
 } = require("../ai/workflow");
 const { ContentOutlineSchema } = require("../ai/content-studio/schemas");
+const { editArticle } = require("../ai/content-studio/article-editor");
 const { AIJob } = require("../models");
 const { ContentStructureService } = require("../ai/content/contentStructure.service");
 const { PublisherPipelineWorkflow } = require("../ai/workflow/publisherPipeline.workflow");
@@ -40,6 +40,7 @@ const { aiImageEditingOrchestratorService } = require("../services/aiImageEditin
 const { imageSearchService } = require("../services/imageSearch.service");
 const { imageGenerationService, ImageGenerationService } = require("../services/imageGeneration.service");
 const { imageImportService } = require("../services/imageImport.service");
+const { imageTextService } = require("../services/imageText.service");
 const { visualClassifierService } = require("../ai/visual-intelligence/visualClassifier.service");
 const { batchVisualService } = require("../services/batchVisual.service");
 const { chartGeneratorService } = require("../services/chartGenerator.service");
@@ -287,6 +288,11 @@ class AIController extends Controller {
       }, {
         promptVersionOverride: "v2", // Force text-only markdown prompt (writer.v2.md)
         maxTokensOverride: 8192, // High token output cap for full 15-section articles
+        onModelFallback: (model) => {
+          ensureSseHeaders();
+          res.write(`data: ${JSON.stringify({ modelFallback: model })}\n\n`);
+        },
+        resumeOnBreak: true, // An overloaded provider must not cost the author the article
         ...(streamModelCheck.modelId ? { modelOverride: streamModelCheck.modelId } : {}),
         signal: abortController.signal,
         userId,
@@ -299,9 +305,35 @@ class AIController extends Controller {
         }
       });
 
+      let markdown = "";
       for await (const chunk of stream) {
         ensureSseHeaders();
+        markdown += chunk;
         res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
+      }
+
+      // The reader already has the full draft, so a failed or skipped edit costs nothing
+      if (req.body.enableEditorPass === true && markdown.trim()) {
+        res.write(`data: ${JSON.stringify({ stage: "editing" })}\n\n`);
+        // Proxies close a connection that stays silent
+        const keepAlive = setInterval(() => res.write(": editing\n\n"), 10_000);
+        try {
+          const { markdown: edited, ...summary } = await editArticle({
+            markdown,
+            title: hasOutline ? outline.title : plan.title,
+            language: validatedLocale,
+            authorInput: typeof brief?.authorInput === "string" ? brief.authorInput : undefined,
+            fixedOpening: typeof outline?.opening === "string" ? outline.opening : undefined,
+            model: streamModelCheck.modelId,
+            userId,
+            brandVoice: req.body.brandVoice,
+            brandVoiceId: req.body.brandVoiceId,
+            signal: abortController.signal,
+          });
+          res.write(`data: ${JSON.stringify({ edit: { ...summary, ...(summary.applied && { markdown: edited }) } })}\n\n`);
+        } finally {
+          clearInterval(keepAlive);
+        }
       }
 
       ensureSseHeaders();
@@ -1081,16 +1113,24 @@ class AIController extends Controller {
     req.on("close", () => abortController.abort());
 
     const service = new PublisherCoverImageService();
-    const coverImage = await service.generateAndSaveCoverImage(
-      {
-        title: title.trim(),
-        keywords: keywords || [],
-        customPrompt: customPrompt || "",
-        userId: userId ? userId.toString() : undefined,
-        source: source || (customPrompt ? "ai" : "ai"),
-      },
-      abortController.signal
-    );
+    let coverImage;
+    try {
+      coverImage = await service.generateAndSaveCoverImage(
+        {
+          title: title.trim(),
+          keywords: keywords || [],
+          customPrompt: customPrompt || "",
+          userId: userId ? userId.toString() : undefined,
+          source: source || (customPrompt ? "ai" : "ai"),
+        },
+        abortController.signal
+      );
+    } catch (err) {
+      if (err.name === "ImageGenerationUnavailableError") {
+        return res.status(err.status).json({ error: err.message, message: err.message, code: err.code });
+      }
+      throw err;
+    }
 
     res.json({
       status: "success",
@@ -1741,7 +1781,7 @@ class AIController extends Controller {
    * Generates a structured Content Brief for a selected Content Idea.
    */
   generateContentStudioBrief = asyncHandler(async (req, res) => {
-    const { idea, existingCategories } = req.body || {};
+    const { idea, existingCategories, authorInput } = req.body || {};
 
     if (!idea || typeof idea !== "object" || Array.isArray(idea)) {
       return res.status(400).json({ error: "idea is required with at least a title" });
@@ -1750,6 +1790,7 @@ class AIController extends Controller {
       validateRequiredString(idea.title, "idea.title", AI_INPUT_LIMITS.SHORT_TEXT) ||
       validateOptionalString(idea.angle, "idea.angle", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
       validateOptionalString(idea.description, "idea.description", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
+      validateOptionalString(authorInput, "authorInput", AI_INPUT_LIMITS.MEDIUM_TEXT) ||
       validateArrayBounds(existingCategories, "existingCategories", { max: AI_INPUT_LIMITS.MAX_ARRAY_ITEMS });
     if (validationErr) {
       return res.status(400).json({ error: validationErr });
@@ -1764,6 +1805,7 @@ class AIController extends Controller {
         {
           idea,
           existingCategories: Array.isArray(existingCategories) ? existingCategories : undefined,
+          ...(authorInput ? { authorInput } : {}),
           language: validatedLocale,
         },
         {
@@ -1881,6 +1923,7 @@ class AIController extends Controller {
       researchQuery,
       enableFactCheck,
       enableAEO,
+      enableEditorPass,
       articleId,
       forceNew,
       async: isAsyncMode,
@@ -1903,6 +1946,7 @@ class AIController extends Controller {
       ["enableResearch", enableResearch],
       ["enableFactCheck", enableFactCheck],
       ["enableAEO", enableAEO],
+      ["enableEditorPass", enableEditorPass],
       ["forceNew", forceNew],
       ["async", isAsyncMode],
     ];
@@ -1998,6 +2042,7 @@ class AIController extends Controller {
           : {}),
         ...(enableFactCheck !== undefined && { enableFactCheck }),
         ...(enableAEO !== undefined && { enableAEO }),
+        ...(enableEditorPass !== undefined && { enableEditorPass }),
         locale: validatedLocale,
         ...(verifiedArticleId !== undefined && { articleId: verifiedArticleId }),
         ...(cleanBrandVoiceId !== undefined && { brandVoiceId: cleanBrandVoiceId }),
@@ -2322,6 +2367,7 @@ class AIController extends Controller {
     this._router.post(`${this._rootPath}/image/generate`,     AuthMiddleware, aiImageGenLimiter, this.generateImage);
     this._router.post(`${this._rootPath}/images/generate`,    AuthMiddleware, aiImageGenLimiter, this.generateTechnicalIllustration);
     this._router.post(`/ai/images/generate`,                  AuthMiddleware, aiImageGenLimiter, this.generateTechnicalIllustration);
+    this._router.post(`${this._rootPath}/images/describe`,    AuthMiddleware, aiTextLimiter, this.suggestImageText);
     this._router.post(`${this._rootPath}/image/edit`,         AuthMiddleware, aiImageGenLimiter, this.editImage);
     this._router.post(`${this._rootPath}/images/search`,      AuthMiddleware, mediaSearchLimiter, this.searchImages);
     this._router.post(`/ai/images/search`,                    AuthMiddleware, mediaSearchLimiter, this.searchImages);
@@ -2422,7 +2468,52 @@ class AIController extends Controller {
       if (err.status === 429 || err.code === "RATE_LIMIT_EXCEEDED") {
         return res.status(429).json({ error: err.message });
       }
+      if (err.name === "ImageGenerationUnavailableError") {
+        return res.status(err.status).json({ error: err.message, message: err.message, code: err.code });
+      }
       throw err;
+    }
+  });
+
+  /**
+   * POST /ai/v1/images/describe
+   * Suggests alt text and a caption for one article image. Saves nothing.
+   */
+  suggestImageText = asyncHandler(async (req, res) => {
+    const { imageUrl, locale, context } = req.body || {};
+    if (typeof imageUrl !== "string" || !imageUrl.trim() || imageUrl.length > 2048) {
+      return res.status(400).json({ error: "imageUrl is required" });
+    }
+    if (locale !== "en" && locale !== "vi") {
+      return res.status(400).json({ error: "locale must be en or vi" });
+    }
+
+    const abortController = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
+    try {
+      const suggestion = await imageTextService.suggest(
+        {
+          imageUrl: imageUrl.trim(),
+          locale,
+          context: typeof context === "string" ? context : undefined,
+          userId: req.userInfo._id.toString(),
+        },
+        abortController.signal
+      );
+      return res.json({ status: "success", data: suggestion });
+    } catch (err) {
+      if (abortController.signal.aborted) return;
+      if (err.name === "ImageNotReadableError") {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      console.warn(`[AIController] Image text suggestion failed: ${err.message}`);
+      return res.status(503).json({
+        error: "AI cannot suggest text for this image right now. Try again later.",
+        code: "AI_UNAVAILABLE",
+      });
     }
   });
 

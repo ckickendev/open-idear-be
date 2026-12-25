@@ -286,6 +286,19 @@ function validateAndNormalizeContentBrief(rawBrief, fallbackCategory = "General"
   );
   if (!objectiveCheck.ok) return objectiveCheck;
 
+  // Loaded here because this file is also used where TypeScript is not registered
+  const { ContentBriefSchema } = require("../ai/content-studio/schemas");
+  const planning = {};
+  for (const [key, schema] of [["format", ContentBriefSchema.shape.format], ["angle", ContentBriefSchema.shape.angle], ["authorInput", ContentBriefSchema.shape.authorInput]]) {
+    if (rawBrief[key] === undefined || rawBrief[key] === null || rawBrief[key] === "") continue;
+    const parsed = schema.safeParse(rawBrief[key]);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      return { ok: false, error: `${["contentBrief", key, ...issue.path].join(".")}: ${issue.message}` };
+    }
+    planning[key] = parsed.data;
+  }
+
   return {
     ok: true,
     brief: {
@@ -294,6 +307,7 @@ function validateAndNormalizeContentBrief(rawBrief, fallbackCategory = "General"
       length: lengthCheck.value,
       category: categoryCheck.value,
       objective: objectiveCheck.value,
+      ...planning,
     },
   };
 }

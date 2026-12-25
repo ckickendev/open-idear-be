@@ -26,16 +26,12 @@ process.env.SECRET_KEY = TEST_SECRET;
 
 const {
   User,
-  Lesson,
-  Chapter,
-  Course,
   LessonIntelligence,
   KnowledgeCheck,
   TutorSession,
   TutorMessage,
   KnowledgeCheckAttempt,
   ObjectiveMastery,
-  Enrollment,
 } = require("../models");
 const AIController = require("../controllers/ai.controller");
 const CourseIntelligenceController = require("../controllers/courseIntelligence.controller");

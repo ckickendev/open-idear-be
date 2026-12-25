@@ -12,8 +12,8 @@
 //  7. Duplicate slug collision auto-resolution.
 // =============================================================================
 
-import mongoose, { Types } from "mongoose";
-import { Post, PostTranslation, Comment, Like, Collection, CollectionItem } from "../models";
+import { Types } from "mongoose";
+import { Post, PostTranslation } from "../models";
 import { detectLanguage } from "../scripts/migratePostTranslations";
 
 console.log("\n==================================================================");

@@ -9,7 +9,7 @@
 import { providerRegistry } from "../../../../ai/provider";
 import { executeProviderWithPolicy } from "../../../../ai/execution/retryPolicy";
 import { aiLogger } from "../../../../ai/telemetry";
-import { DiagramPlanSchema, DiagramSuggestionSchema, type DiagramPlan, type DiagramSuggestion } from "../schemas/diagram.schema";
+import { DiagramPlanSchema, type DiagramPlan, type DiagramSuggestion } from "../schemas/diagram.schema";
 
 interface PlannerInput {
   title: string;

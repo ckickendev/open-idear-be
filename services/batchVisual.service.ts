@@ -149,7 +149,17 @@ export class BatchVisualService {
           if (searchResults && searchResults.length > 0) {
             insertedImageUrl = searchResults[0].url;
           } else {
-            insertedImageUrl = `https://images.unsplash.com/photo-1518770660439-4636190af475?w=1200&auto=format&fit=crop&q=80`;
+            // Leave the section as it was rather than insert an unrelated photo
+            skippedCount++;
+            items.push({
+              heading: sec.heading,
+              visualType: rec.visualType,
+              recommendation: rec.recommendation,
+              action: "skipped",
+              reason: "No matching image was found. Try another search term.",
+            });
+            rebuiltSections.push(`${headingLine}\n\n${sec.content.trim()}`);
+            continue;
           }
 
           searchedCount++;
@@ -216,8 +226,19 @@ export class BatchVisualService {
               userId: userId ? userId.toString() : undefined,
             });
             insertedImageUrl = asset.url;
-          } catch {
-            insertedImageUrl = `https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?w=1200&auto=format&fit=crop&q=80`;
+          } catch (err: any) {
+            // Leave the section as it was rather than insert an unrelated photo
+            console.warn(`[BatchVisualService] No image for "${sec.heading}": ${err?.message}`);
+            skippedCount++;
+            items.push({
+              heading: sec.heading,
+              visualType: rec.visualType,
+              recommendation: rec.recommendation,
+              action: "skipped",
+              reason: "The AI image could not be created. Search for an image instead.",
+            });
+            rebuiltSections.push(`${headingLine}\n\n${sec.content.trim()}`);
+            continue;
           }
         }
 

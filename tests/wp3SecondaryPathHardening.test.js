@@ -299,10 +299,11 @@ async function run() {
 
     await test("SP6. Semantic search rethrows ConcurrencyLimitError instead of silently falling back", async () => {
       aiConcurrencyLimiter.reset();
-      // Exhaust user's ai_text concurrency slots (default 3)
+      // Exhaust user's ai_text concurrency slots (default 4)
       const p1 = aiConcurrencyLimiter.acquire({ userId: "u-sat", workload: "ai_text" });
       const p2 = aiConcurrencyLimiter.acquire({ userId: "u-sat", workload: "ai_text" });
       const p3 = aiConcurrencyLimiter.acquire({ userId: "u-sat", workload: "ai_text" });
+      const p4 = aiConcurrencyLimiter.acquire({ userId: "u-sat", workload: "ai_text" });
 
       try {
         await assert.rejects(
@@ -313,6 +314,7 @@ async function run() {
         p1.release();
         p2.release();
         p3.release();
+        p4.release();
       }
     });
   } finally {

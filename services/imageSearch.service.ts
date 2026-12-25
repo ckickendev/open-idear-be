@@ -26,6 +26,7 @@ import type {
 } from "./imageSearch/imageSearchProvider.interface";
 import { buildSearchQuery } from "./imageSearch/searchQueryBuilder";
 import { rankCandidates } from "./imageSearch/relevanceRanker";
+import { ProviderResultCache } from "./imageSearch/providerResultCache";
 
 // ─── Asset Library Provider ────────────────────────────────────────────────────
 
@@ -447,6 +448,7 @@ export class ImageSearchService {
   private assetProvider: ImageSearchProvider;
   private stockProvider: ImageSearchProvider;
   private externalProviders: ImageSearchProvider[];
+  private externalResultCache = new ProviderResultCache();
 
   constructor() {
     this.assetProvider = new AssetLibraryProvider();
@@ -558,16 +560,28 @@ export class ImageSearchService {
     const perProviderLimit = Math.max(4, Math.ceil(externalSlots / 2));
 
     const settled = await Promise.allSettled(
-      orderedProviders.map((provider) =>
-        provider.searchImages({
-          query: effectiveQuery,
-          limit: perProviderLimit,
-          page: safePage,
+      orderedProviders.map((provider) => {
+        // userId is left out of the key: external results are public, not per user
+        const cacheKey = JSON.stringify([
+          provider.name,
+          effectiveQuery.toLowerCase(),
+          perProviderLimit,
+          safePage,
           orientation,
-          userId: input.userId,
-          ...(input.context?.visualType ? { visualType: input.context.visualType } : {}),
-        } as any)
-      )
+          // Only Pixabay changes its request based on visualType
+          provider.name === "pixabay" ? (input.context?.visualType || "").toLowerCase() : "",
+        ]);
+        return this.externalResultCache.getOrFetch(cacheKey, () =>
+          provider.searchImages({
+            query: effectiveQuery,
+            limit: perProviderLimit,
+            page: safePage,
+            orientation,
+            userId: input.userId,
+            ...(input.context?.visualType ? { visualType: input.context.visualType } : {}),
+          } as any)
+        );
+      })
     );
 
     const providerBuckets: ImageSearchResult[][] = settled.map((res, idx) => {

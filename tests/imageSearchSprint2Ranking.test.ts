@@ -17,7 +17,6 @@
 require("dotenv").config();
 const { rankCandidates, scoreCandidate } = require("../services/imageSearch/relevanceRanker");
 const { ImageSearchService } = require("../services/imageSearch.service");
-const { imageImportService } = require("../services/imageImport.service");
 const Asset = require("../models/asset.schema");
 const AIController = require("../controllers/ai.controller");
 const { imageGenerationService } = require("../services/imageGeneration.service");

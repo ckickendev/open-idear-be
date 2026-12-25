@@ -1,3 +1,4 @@
+import { getModelTimeoutMs } from "../config/models";
 import type { ExecutionContext, ExecutionMiddleware } from "./types";
 import { calculateCost, aiLogger } from "../telemetry";
 import { aiRuntime } from "../runtime";
@@ -191,7 +192,10 @@ export class JsonSelfHealingMiddleware implements ExecutionMiddleware {
         ...(context.temperature !== undefined && { temperature: context.temperature }),
         ...(context.maxOutputTokens !== undefined && { maxOutputTokens: context.maxOutputTokens }),
         ...(context.signal !== undefined && { signal: context.signal }),
-        ...(context.policy.timeoutMs !== undefined && { timeoutMs: context.policy.timeoutMs }),
+        ...(context.policy.thinkingLevel !== undefined && { thinkingLevel: context.policy.thinkingLevel }),
+        ...(context.policy.timeoutMs !== undefined && {
+          timeoutMs: getModelTimeoutMs(context.model, context.policy.timeoutMs),
+        }),
         scope: context.scope,
       };
 

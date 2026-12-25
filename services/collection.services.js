@@ -1,5 +1,5 @@
 const mongoose = require("mongoose");
-const { Collection, CollectionItem, Post, User } = require("../models");
+const { Collection, CollectionItem, User } = require("../models");
 const { PUBLIC_AUTHOR_SELECT, serializePublicPost } = require("../utils/articleContract");
 
 // =============================================================================

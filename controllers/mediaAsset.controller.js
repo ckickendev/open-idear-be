@@ -489,6 +489,13 @@ class MediaAssetController extends Controller {
   initController = () => {
     const r = this._rootPath;
 
+    // ── Folders ───────────────────────────────────────────────────
+    // Must stay above `/:id`, or "folders" is read as an asset id
+    this._router.get(`${r}/folders`, AuthMiddleware, this.getFolders);
+    this._router.post(`${r}/folders`, AuthMiddleware, this.createFolder);
+    this._router.patch(`${r}/folders/:id`, AuthMiddleware, this.updateFolder);
+    this._router.delete(`${r}/folders/:id`, AuthMiddleware, this.deleteFolder);
+
     // ── Assets ────────────────────────────────────────────────────
     this._router.get(
       r,
@@ -618,12 +625,6 @@ class MediaAssetController extends Controller {
     this._router.post(`${r}/bulk/tag`, AuthMiddleware, this.bulkTag);
     this._router.post(`${r}/bulk/favorite`, AuthMiddleware, this.bulkFavorite);
     this._router.post(`${r}/bulk/delete`, AuthMiddleware, this.bulkDelete);
-
-    // ── Folders ───────────────────────────────────────────────────
-    this._router.get(`${r}/folders`, AuthMiddleware, this.getFolders);
-    this._router.post(`${r}/folders`, AuthMiddleware, this.createFolder);
-    this._router.patch(`${r}/folders/:id`, AuthMiddleware, this.updateFolder);
-    this._router.delete(`${r}/folders/:id`, AuthMiddleware, this.deleteFolder);
   };
 }
 

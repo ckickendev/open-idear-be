@@ -36,6 +36,8 @@ const ShopProductController = require("./shopProduct.controller");
 const ShopOrderController = require("./shopOrder.controller");
 const ShopAnalyticsController = require("./shopAnalytics.controller");
 const SearchController = require("./search.controller");
+const ConnectorController = require("./connector.controller");
+const WritingStyleController = require("./writingStyle.controller");
 
 module.exports = {
   HealthController,
@@ -77,4 +79,6 @@ module.exports = {
   ShopOrderController,
   ShopAnalyticsController,
   SearchController,
+  ConnectorController,
+  WritingStyleController,
 };

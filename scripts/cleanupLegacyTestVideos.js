@@ -18,7 +18,7 @@
 
 require("dotenv").config();
 const mongoose = require("mongoose");
-const { Media, Lesson, Course } = require("../models");
+const { Media, Lesson } = require("../models");
 
 // Patterns identifying disposable test assets
 const TEST_DESCRIPTION_PATTERNS = [

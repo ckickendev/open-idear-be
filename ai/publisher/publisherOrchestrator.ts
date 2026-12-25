@@ -9,6 +9,7 @@ import {
   type ValidationResult,
 } from "../agent/publisher";
 import { PublisherCoverImageService, type CoverImageResult } from "./publisherCoverImage.service";
+import { ImageGenerationUnavailableError } from "../image/imageGenerationUnavailable.error";
 import {
   createExecutionContext,
   normalizeAgentLocale,
@@ -200,16 +201,21 @@ export class PublisherOrchestrator {
         if (ctx.input.coverSource === "none") {
           ctx.coverImage = undefined;
         } else {
-          const coverResult = await this.coverImageService.generateAndSaveCoverImage(
-            {
-              title: ctx.plan.title,
-              keywords: ctx.plan.keywords,
-              userId: ctx.input.userId,
-              source: ctx.input.coverSource === "ai" ? "ai" : "internet",
-            },
-            signal
-          );
-          ctx.coverImage = coverResult;
+          try {
+            ctx.coverImage = await this.coverImageService.generateAndSaveCoverImage(
+              {
+                title: ctx.plan.title,
+                keywords: ctx.plan.keywords,
+                userId: ctx.input.userId,
+                source: ctx.input.coverSource === "ai" ? "ai" : "internet",
+              },
+              signal
+            );
+          } catch (err) {
+            // The article is already written: finish it without a cover
+            if (!(err instanceof ImageGenerationUnavailableError)) throw err;
+            ctx.coverImage = undefined;
+          }
         }
 
         ctx.state = "VALIDATING";

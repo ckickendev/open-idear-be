@@ -1,6 +1,6 @@
 const { Service } = require("../core");
 const { NotFoundException, BadRequestException } = require("../exceptions");
-const { User, Course, Enrollment } = require("../models");
+const { User, Course } = require("../models");
 
 class CartService extends Service {
     /**

@@ -13,17 +13,15 @@
 
 require("dotenv").config();
 import mongoose, { Types } from "mongoose";
-import { AIUsage, IAIUsage } from "../models/aiUsage.schema";
+import { AIUsage } from "../models/aiUsage.schema";
 import {
   aiUsageRepository,
-  AIUsageRepository,
 } from "../ai/usage/repository/aiUsage.repository";
 import {
   aiUsageService,
   AIUsageService,
 } from "../ai/usage/service/aiUsage.service";
 import {
-  mongoAIUsageSink,
   MongoAIUsageSink,
 } from "../ai/usage/sink/mongoAIUsage.sink";
 import { aiFeatureRegistry } from "../ai/feature";

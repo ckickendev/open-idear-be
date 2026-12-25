@@ -71,6 +71,11 @@ export interface CompletionOptions {
   readonly maxOutputTokens?: number;
 
   /**
+   * Reasoning depth for models that support it. Others ignore it. Default: "low".
+   */
+  readonly thinkingLevel?: "low" | "medium" | "high";
+
+  /**
    * AbortSignal for cooperative cancellation.
    * When signalled, the provider stops the in-flight request
    * and throws an AIError with code "cancelled".

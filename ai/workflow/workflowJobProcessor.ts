@@ -56,6 +56,7 @@ export const WorkflowDispatchInputSchema = z
     researchQuery: z.string().trim().max(400).optional(),
     enableFactCheck: z.boolean().optional(),
     enableAEO: z.boolean().optional(),
+    enableEditorPass: z.boolean().optional(),
     locale: z.enum(["en", "vi"]).default("en"),
     articleId: z.string().regex(/^[a-fA-F0-9]{24}$/).optional(),
     brandVoiceId: z.string().regex(/^[a-fA-F0-9]{24}$/).optional(),
@@ -253,6 +254,7 @@ export class WorkflowJobProcessor {
       researchQuery: validated.researchQuery ?? "",
       enableFactCheck: Boolean(validated.enableFactCheck),
       enableAEO: Boolean(validated.enableAEO),
+      enableEditorPass: Boolean(validated.enableEditorPass),
       brandVoiceId: validated.brandVoiceId ?? "",
       articleId: validated.articleId ?? "",
       model: validated.model ?? "",
@@ -388,6 +390,7 @@ export class WorkflowJobProcessor {
       researchQuery: validated.researchQuery ?? "",
       enableFactCheck: Boolean(validated.enableFactCheck),
       enableAEO: Boolean(validated.enableAEO),
+      enableEditorPass: Boolean(validated.enableEditorPass),
       brandVoiceId: validated.brandVoiceId ?? "",
       articleId: validated.articleId ?? "",
       model: validated.model ?? "",
@@ -676,6 +679,7 @@ export class WorkflowJobProcessor {
       enableResearch: Boolean(input.enableResearch),
       enableFactCheck: Boolean(input.enableFactCheck),
       enableAEO: Boolean(input.enableAEO),
+      enableEditorPass: Boolean(input.enableEditorPass),
     });
 
     const onExternalAbort = () => {
@@ -725,6 +729,7 @@ export class WorkflowJobProcessor {
           ...(input.researchQuery !== undefined && { researchQuery: input.researchQuery }),
           ...(input.enableFactCheck !== undefined && { enableFactCheck: input.enableFactCheck }),
           ...(input.enableAEO !== undefined && { enableAEO: input.enableAEO }),
+          ...(input.enableEditorPass !== undefined && { enableEditorPass: input.enableEditorPass }),
           ...(input.model !== undefined && { modelOverride: input.model }),
         },
         execCtx,

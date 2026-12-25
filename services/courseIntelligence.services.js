@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
 const { Service } = require("../core");
 const { NotFoundException, BadRequestException, ForbiddenException, ServerException } = require("../exceptions");
-const { Lesson, Chapter, Course, Media, LessonIntelligence } = require("../models");
+const { Lesson, Chapter, Course, LessonIntelligence } = require("../models");
 const { providerRegistry } = require("../ai/provider");
 const { executeProviderWithPolicy } = require("../ai/execution/retryPolicy");
 const { transcriptProvider } = require("../ai/course-intelligence/transcript.provider");

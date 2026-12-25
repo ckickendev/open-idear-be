@@ -49,7 +49,9 @@ import type {
 import { AIError } from "./types";
 
 import {
-  MODEL_ALIASES,
+  SELECTABLE_CONTENT_MODELS,
+  getModelProfile,
+  getModelTimeoutMs,
   resolveModel,
 } from "../config/models";
 import { classifyAIError } from "../execution/retryPolicy";
@@ -64,6 +66,17 @@ const DEFAULT_GEMINI_REQUEST_TIMEOUT_MS = (() => {
   const parsed = parseInt(process.env.AI_PROVIDER_REQUEST_TIMEOUT_MS || "", 10);
   return Number.isFinite(parsed) && parsed >= 5000 ? parsed : 150000;
 })();
+
+/**
+ * Thinking models spend part of maxOutputTokens on reasoning. This room is added on top
+ * of the caller's limit so the answer itself is not cut short.
+ */
+const THINKING_TOKEN_ROOM = { low: 4096, medium: 16384, high: 32768 } as const;
+
+/** The SDK's types predate thinkingConfig, but it sends unknown fields to the API unchanged. */
+type GeminiGenerationConfig = GenerationConfig & {
+  thinkingConfig?: { thinkingLevel: "low" | "medium" | "high" };
+};
 
 // Retry and failover governance is owned centrally by ai/execution/retryPolicy.ts.
 // GeminiProvider executes strictly 1 SDK call per invocation (zero nested retries).
@@ -113,7 +126,7 @@ export class GeminiProvider implements AIProvider {
     try {
       const { model, systemInstruction, contents } =
         this._prepareRequest(messages, options, modelId);
-      const generationConfig = this._buildGenerationConfig(options);
+      const generationConfig = this._buildGenerationConfig(options, modelId);
 
       const result = await model.generateContent(
         {
@@ -121,7 +134,7 @@ export class GeminiProvider implements AIProvider {
           generationConfig,
           ...(systemInstruction ? { systemInstruction } : {}),
         },
-        { timeout: DEFAULT_GEMINI_REQUEST_TIMEOUT_MS }
+        { timeout: getModelTimeoutMs(modelId, DEFAULT_GEMINI_REQUEST_TIMEOUT_MS) }
       );
       this._throwIfAborted(options.signal);
 
@@ -135,7 +148,7 @@ export class GeminiProvider implements AIProvider {
     } catch (err: any) {
       if (err instanceof AIError) throw err;
       this._throwIfAborted(options.signal);
-      throw this._normalizeError(err);
+      throw this._normalizeError(err, modelId);
     }
   }
 
@@ -161,9 +174,8 @@ export class GeminiProvider implements AIProvider {
         this._prepareRequest(messages, options, modelId);
 
       const generationConfig: GenerationConfig = {
-        ...this._buildGenerationConfig(options),
+        ...this._buildGenerationConfig(options, modelId),
         responseMimeType: "application/json",
-        temperature: options.temperature ?? 0.2,
       };
 
       const result = await model.generateContent(
@@ -172,7 +184,7 @@ export class GeminiProvider implements AIProvider {
           generationConfig,
           ...(systemInstruction ? { systemInstruction } : {}),
         },
-        { timeout: DEFAULT_GEMINI_REQUEST_TIMEOUT_MS }
+        { timeout: getModelTimeoutMs(modelId, DEFAULT_GEMINI_REQUEST_TIMEOUT_MS) }
       );
       this._throwIfAborted(options.signal);
 
@@ -187,7 +199,7 @@ export class GeminiProvider implements AIProvider {
     } catch (err: any) {
       if (err instanceof AIError) throw err;
       this._throwIfAborted(options.signal);
-      throw this._normalizeError(err);
+      throw this._normalizeError(err, modelId);
     }
   }
 
@@ -212,7 +224,7 @@ export class GeminiProvider implements AIProvider {
       options,
       modelId
     );
-    const generationConfig = this._buildGenerationConfig(options);
+    const generationConfig = this._buildGenerationConfig(options, modelId);
 
     let streamResult;
     try {
@@ -222,17 +234,19 @@ export class GeminiProvider implements AIProvider {
           generationConfig,
           ...(systemInstruction ? { systemInstruction } : {}),
         },
-        { timeout: DEFAULT_GEMINI_REQUEST_TIMEOUT_MS }
+        { timeout: getModelTimeoutMs(modelId, DEFAULT_GEMINI_REQUEST_TIMEOUT_MS) }
       );
       // Prevent unhandled promise rejection if stream errors during iteration
       streamResult.response.catch(() => {});
     } catch (err) {
       if (err instanceof AIError) throw err;
       this._throwIfAborted(options.signal);
-      throw this._normalizeError(err);
+      throw this._normalizeError(err, modelId);
     }
 
     try {
+      let hasCandidates = false;
+      let finished = false;
       for await (const chunk of streamResult.stream) {
         if (options.signal?.aborted) {
           throw new AIError(
@@ -243,10 +257,27 @@ export class GeminiProvider implements AIProvider {
           );
         }
 
+        // An overloaded Gemini sends its error as a normal event. The SDK passes it on as an
+        // empty chunk and then fails with "Failed to parse stream", which hides the reason.
+        const failure = (chunk as { error?: { code?: number; status?: string; message?: string } }).error;
+        if (failure) {
+          throw Object.assign(
+            new Error(`[${failure.code ?? 503} ${failure.status ?? "UNAVAILABLE"}] ${failure.message ?? "Gemini stopped the stream."}`),
+            { status: failure.code ?? 503 }
+          );
+        }
+
+        if (chunk.candidates?.length) hasCandidates = true;
+        if (chunk.candidates?.some((candidate) => candidate.finishReason)) finished = true;
+
         const text = chunk.text();
         if (text) {
           yield text;
         }
+      }
+
+      if (hasCandidates && !finished) {
+        throw new AIError("Gemini ended the stream before the text was finished.", "network", true);
       }
 
       try {
@@ -257,7 +288,14 @@ export class GeminiProvider implements AIProvider {
       }
     } catch (err) {
       if (err instanceof AIError) throw err;
-      throw this._normalizeError(err);
+      // Same overload, when the error event and the end of the stream arrive together
+      if (err instanceof Error && /failed to parse stream/i.test(err.message)) {
+        throw new AIError(
+          "Gemini stopped in the middle of the text, usually because it is overloaded.",
+          "service_unavailable", true, err, undefined, 503
+        );
+      }
+      throw this._normalizeError(err, modelId);
     }
   }
 
@@ -332,15 +370,18 @@ export class GeminiProvider implements AIProvider {
     return { model, systemInstruction, contents };
   }
 
-  /** Builds Gemini's GenerationConfig from provider-independent CompletionOptions. */
-  private _buildGenerationConfig(options: CompletionOptions): GenerationConfig {
-    const config: GenerationConfig = {};
-    if (options.temperature !== undefined) config.temperature = options.temperature;
+  /**
+   * Builds Gemini's GenerationConfig from provider-independent CompletionOptions.
+   * temperature is not sent: Google deprecated it and current models ignore it.
+   */
+  private _buildGenerationConfig(options: CompletionOptions, modelId: string): GeminiGenerationConfig {
+    const config: GeminiGenerationConfig = {};
+    const thinkingLevel = getModelProfile(modelId).thinking ? options.thinkingLevel ?? "low" : undefined;
+    if (thinkingLevel) config.thinkingConfig = { thinkingLevel };
     if (options.maxOutputTokens !== undefined && Number.isFinite(options.maxOutputTokens)) {
-      config.maxOutputTokens = Math.max(
-        1,
-        Math.min(Math.floor(options.maxOutputTokens), MAX_OUTPUT_TOKENS_CEILING)
-      );
+      config.maxOutputTokens =
+        Math.max(1, Math.min(Math.floor(options.maxOutputTokens), MAX_OUTPUT_TOKENS_CEILING)) +
+        (thinkingLevel ? THINKING_TOKEN_ROOM[thinkingLevel] : 0);
     }
     return config;
   }
@@ -402,6 +443,7 @@ export class GeminiProvider implements AIProvider {
       | {
           promptTokenCount?: number;
           candidatesTokenCount?: number;
+          thoughtsTokenCount?: number;
           totalTokenCount?: number;
         }
       | undefined
@@ -409,7 +451,8 @@ export class GeminiProvider implements AIProvider {
     if (!meta) return ZERO_USAGE;
     return {
       inputTokens: meta.promptTokenCount ?? 0,
-      outputTokens: meta.candidatesTokenCount ?? 0,
+      // Google bills thinking tokens as output
+      outputTokens: (meta.candidatesTokenCount ?? 0) + (meta.thoughtsTokenCount ?? 0),
       totalTokens: meta.totalTokenCount ?? 0,
     };
   }
@@ -442,10 +485,30 @@ export class GeminiProvider implements AIProvider {
     }
   }
 
-  private _normalizeError(err: unknown): AIError {
+  private _normalizeError(err: unknown, modelId: string): AIError {
     if (err instanceof AIError) return err;
 
     const classified = classifyAIError(err);
+    if (classified.code === "quota_exceeded" && getModelProfile(modelId).paidOnly) {
+      const label = SELECTABLE_CONTENT_MODELS.find((m) => m.id === modelId)?.label || modelId;
+      const error = new AIError(
+        `${label} has no available quota on this API key. Turn on billing in Google AI Studio, or choose another model.`,
+        classified.code,
+        false,
+        err,
+        undefined,
+        classified.statusCode
+      );
+      // Read by the HTTP error handler, so the author sees this message
+      return Object.assign(error, { status: 402 });
+    }
+    if (classified.code === "quota_exceeded") {
+      const label = SELECTABLE_CONTENT_MODELS.find((m) => m.id === modelId)?.label || modelId;
+      return new AIError(
+        `${label} has reached its request limit on this API key. Choose another model or try again tomorrow.`,
+        classified.code, false, err, classified.retryAfterMs, classified.statusCode
+      );
+    }
     const rawMessage = err instanceof Error ? err.message : "Unknown provider error";
     const safeMessage = redactSensitiveText(rawMessage);
 

@@ -11,11 +11,11 @@
 // =============================================================================
 
 import {
-  aiExecutionFacade,
   classifyAIError,
   ConcurrencyLimitError,
   executeProviderWithPolicy,
 } from "../execution";
+import { executePlanning } from "./planning-execution";
 import { providerRegistry } from "../provider";
 import { promptRegistry, PromptBuilder } from "../prompt";
 import { BrandVoiceService, type BrandVoiceProfile } from "../brand-voice";
@@ -23,11 +23,15 @@ import {
   OutlineGeneratorInputSchema,
   type ContentOutline,
   type OutlineGeneratorInput,
+  formatAngle,
+  resolveArticleFormat,
 } from "./schemas";
 import {
   CONTENT_STUDIO_OUTLINE_PROMPT_NAME,
   CONTENT_STUDIO_OUTLINE_PROMPT_ACTIVE_VERSION,
 } from "./prompts";
+
+const writingStyleService = require("../../services/writingStyle.services");
 
 export class OutlineGeneratorService {
   private isNonFallbackError(err: unknown): boolean {
@@ -87,10 +91,14 @@ export class OutlineGeneratorService {
       tone: contentBrief.tone || "Technical",
       length: contentBrief.length || "Medium — 1,500–2,500 words",
       objective: contentBrief.objective || "Educate",
+      format: resolveArticleFormat(contentBrief.format, idea.contentType),
+      angle: formatAngle(contentBrief.angle) || "Not specified",
+      authorInput: contentBrief.authorInput || "None",
+      writingStyle: (await writingStyleService.getPromptBlock(options.userId, language)) || "None",
     };
 
     try {
-      const facadeResult = await aiExecutionFacade.execute<ContentOutline>({
+      const facadeResult = await executePlanning<ContentOutline>({
         scope: "content_studio",
         featureId: "content_studio_outline",
         promptName: CONTENT_STUDIO_OUTLINE_PROMPT_NAME,
@@ -102,11 +110,10 @@ export class OutlineGeneratorService {
         ...(options.brandVoice !== undefined ? { brandVoice: options.brandVoice } : {}),
         ...(options.brandVoiceId !== undefined ? { brandVoiceId: options.brandVoiceId } : {}),
         responseFormat: "json",
-        defaultModel: "fast",
       });
 
       if (facadeResult.data && Array.isArray(facadeResult.data.sections)) {
-        return facadeResult.data;
+        return this.withChoices(facadeResult.data);
       }
       if (facadeResult.error && this.isNonFallbackError(facadeResult.error)) {
         throw facadeResult.error;
@@ -121,6 +128,21 @@ export class OutlineGeneratorService {
     }
 
     return this.fallbackDirectGeneration(promptInput, language, options);
+  }
+
+  /** Keeps usable suggestions only. A missing list must not fail an otherwise good outline. */
+  private withChoices(outline: ContentOutline): ContentOutline {
+    if (!outline) return outline;
+    const texts = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim())
+        : [];
+    const { opening: _unchosen, ...rest } = outline;
+    return {
+      ...rest,
+      titleOptions: [...new Set([...texts([outline.title]), ...texts(outline.titleOptions)])].slice(0, 5),
+      openingOptions: [...new Set(texts(outline.openingOptions))].slice(0, 3),
+    };
   }
 
   private async fallbackDirectGeneration(
@@ -179,7 +201,7 @@ export class OutlineGeneratorService {
         { role: "system", content: systemPrompt },
         {
           role: "user",
-          content: `Title: ${promptInput.ideaTitle}\nHook: ${promptInput.ideaHook}\nAudience: ${promptInput.targetAudience}\nTone: ${promptInput.tone}\nLength: ${promptInput.length}\nObjective: ${promptInput.objective}`,
+          content: `Title: ${promptInput.ideaTitle}\nHook: ${promptInput.ideaHook}\nAudience: ${promptInput.targetAudience}\nTone: ${promptInput.tone}\nLength: ${promptInput.length}\nObjective: ${promptInput.objective}\nFormat: ${promptInput.format}\nAngle:\n${promptInput.angle}\nAuthor's input:\n${promptInput.authorInput}`,
         },
       ];
     }
@@ -190,7 +212,7 @@ export class OutlineGeneratorService {
           messages,
           {
             temperature: 0.4,
-            maxOutputTokens: 4000,
+            maxOutputTokens: 8192,
             signal,
           }
         ),
@@ -210,7 +232,7 @@ export class OutlineGeneratorService {
       }
     );
 
-    return response.data;
+    return this.withChoices(response.data);
   }
 }
 

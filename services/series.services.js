@@ -1,7 +1,7 @@
 const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
 const { ServerException, BadRequestException, ForbiddenException, NotFoundException } = require("../exceptions");
-const { Series, Post } = require("../models");
+const { Series } = require("../models");
 const { default: slugify } = require("slugify");
 const { PUBLIC_AUTHOR_SELECT } = require("../utils/articleContract");
 const { isAdminUser } = require("../middlewares/auth.middleware");

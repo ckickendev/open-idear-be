@@ -17,9 +17,9 @@
 require("dotenv").config();
 const Asset = require("../models/asset.schema");
 const { imageGeneratorRegistry } = require("../ai/image/imageGenerator.registry");
+const sharp = require("sharp");
 const {
   imageGenerationService,
-  ImageGenerationService,
 } = require("../services/imageGeneration.service");
 const AIController = require("../controllers/ai.controller");
 import type {
@@ -181,6 +181,44 @@ async function runTests() {
   });
 
   // ─── TEST 6: Cost Protection: In-Flight Duplicate Idempotency ──────────────
+  // Fake provider: these tests must not depend on Google or Pollinations being up
+  imageGeneratorRegistry.register({
+    id: "gemini-imagen",
+    displayName: "Fake Gemini",
+    isAvailable: true,
+    generate: async (req: any) => ({
+      buffer: await sharp({ create: { width: 32, height: 18, channels: 3, background: "#336699" } }).png().toBuffer(),
+      mimeType: "image/png",
+      revisedPrompt: req.prompt,
+      model: "gemini-fake-image",
+      seed: req.seed ?? 1,
+    }),
+  });
+
+  await test("No provider available: fails clearly instead of returning a drawn placeholder", async () => {
+    const { GeminiImageGenerator } = require("../ai/image/providers/gemini.generator");
+    const { pollinationsImageGenerator } = require("../ai/image/providers/pollinations.generator");
+    const axios = require("axios").default || require("axios");
+    const saved = { post: axios.post, poll: pollinationsImageGenerator.generate, key: process.env.GEMINI_API_KEY };
+    process.env.GEMINI_API_KEY = "test-key";
+    pollinationsImageGenerator.generate = async () => { throw new Error("down"); };
+    try {
+      for (const [status, code] of [[429, "IMAGE_QUOTA_EXCEEDED"], [500, "IMAGE_PROVIDER_UNAVAILABLE"]] as const) {
+        axios.post = async () => { throw Object.assign(new Error("x"), { response: { status } }); };
+        const err = await new GeminiImageGenerator().generate({ prompt: "Any prompt" }).then(
+          () => null,
+          (e: any) => e
+        );
+        assert(err?.code === code && err?.status === 503, `Expected ${code}, got ${err?.code}`);
+      }
+    } finally {
+      axios.post = saved.post;
+      pollinationsImageGenerator.generate = saved.poll;
+      if (saved.key === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = saved.key;
+    }
+  });
+
   await test("Cost Protection: coalesces concurrent in-flight requests for identical prompts", async () => {
     const userId = "user-idempotency-test";
     imageGenerationService.resetRateLimits(userId);

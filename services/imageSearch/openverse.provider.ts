@@ -9,6 +9,7 @@
 //    supported for higher rate limits).
 //  - Filters to commercial-safe licenses and landscape aspect ratio by default.
 //  - Returns fast CDN thumbnails + full attribution & license metadata.
+//  - On HTTP 429, pauses all calls until Retry-After (default 1h) and logs once.
 // =============================================================================
 
 import type {
@@ -19,6 +20,18 @@ import type {
 } from "./imageSearchProvider.interface";
 
 const OPENVERSE_API_BASE = "https://api.openverse.org/v1/images/";
+
+const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000;
+const MAX_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+/** Parses Retry-After (seconds or HTTP date) into a bounded cooldown. */
+function getCooldownMs(retryAfter: string | null): number {
+  if (!retryAfter) return DEFAULT_COOLDOWN_MS;
+  const seconds = Number(retryAfter);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return DEFAULT_COOLDOWN_MS;
+  return Math.min(ms, MAX_COOLDOWN_MS);
+}
 
 interface OpenverseItem {
   id: string;
@@ -47,6 +60,7 @@ function mapOrientationToAspectRatio(orientation?: ImageOrientation): string {
 
 export class OpenverseProvider implements ImageSearchProvider {
   readonly name = "openverse";
+  private rateLimitedUntil = 0;
 
   async searchImages(input: {
     query: string;
@@ -57,6 +71,7 @@ export class OpenverseProvider implements ImageSearchProvider {
   }): Promise<ImageSearchResult[]> {
     const cleanQ = (input.query || "").trim();
     if (!cleanQ) return [];
+    if (Date.now() < this.rateLimitedUntil) return [];
 
     const safeLimit = Math.min(20, Math.max(1, Number(input.limit) || 8));
     const safePage = Math.max(1, Number(input.page) || 1);
@@ -84,6 +99,19 @@ export class OpenverseProvider implements ImageSearchProvider {
         headers,
         signal: AbortSignal.timeout(7000),
       });
+
+      if (resp.status === 429) {
+        // Parallel searches can all get a 429: only the first one logs
+        const alreadyPaused = Date.now() < this.rateLimitedUntil;
+        const cooldownMs = getCooldownMs(resp.headers.get("retry-after"));
+        this.rateLimitedUntil = Math.max(this.rateLimitedUntil, Date.now() + cooldownMs);
+        if (!alreadyPaused) {
+          console.warn(
+            `[OpenverseProvider] Rate limited (429), pausing until ${new Date(this.rateLimitedUntil).toISOString()}`
+          );
+        }
+        return [];
+      }
 
       if (!resp.ok) {
         console.warn(`[OpenverseProvider] API responded ${resp.status}`);

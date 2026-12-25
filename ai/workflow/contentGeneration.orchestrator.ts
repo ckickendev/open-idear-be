@@ -20,7 +20,8 @@ import { OutlineAgent } from "../agent/outline.agent";
 import { ResearchAgent } from "../agent/research.agent";
 import { FactCheckAgent } from "../agent/factCheck.agent";
 import { AEOOptimizerAgent } from "../agent/aeoOptimizer.agent";
-import { WriterAgent, type ExtendedWriterOutput } from "../agent/writer.agent";
+import { WriterAgent, withMarkdown, type ExtendedWriterOutput } from "../agent/writer.agent";
+import { editArticle } from "../content-studio/article-editor";
 import type { ImageSuggestion, VisualSuggestion } from "../agent/writer.schema";
 import type { ContentBrief, ContentIdea, ContentOutline } from "../content-studio/schemas";
 import { evidenceValidationService, type ResearchReport, type FactCheckReport, type AEOReport } from "../research";
@@ -67,6 +68,8 @@ export interface BriefGenerationInput {
   readonly researchQuery?: string;
   /** Opt-in WP6.3 evidence-grounded fact-check after writing */
   readonly enableFactCheck?: boolean;
+  /** A second AI edits the draft before it is fact-checked */
+  readonly enableEditorPass?: boolean;
   /** Opt-in WP6.4 deterministic AEO analysis after fact-check */
   readonly enableAEO?: boolean;
   /** Optional user-selected writer model override (validated against server allowlist) */
@@ -442,24 +445,48 @@ export class ContentGenerationOrchestrator {
         if (!writerRes.success || !writerRes.data) {
           throw new Error("ContentGenerationOrchestrator: Writer stage failed.");
         }
-        writerData = writerRes.data;
-        stagesState.writer = {
-          ...(writerData.html !== undefined && { html: writerData.html }),
-          markdown: writerData.markdown,
-          wordCount: writerData.wordCount,
-          estimatedReadingTime: writerData.estimatedReadingTime,
-          ...(writerData.blocks !== undefined && { blocks: writerData.blocks as unknown as Array<Record<string, unknown>> }),
-          ...(writerData.contentVersion !== undefined && { contentVersion: writerData.contentVersion }),
-          visualSuggestions: writerData.visualSuggestions ?? [],
-          ...(writerData.imageSuggestions !== undefined && { imageSuggestions: writerData.imageSuggestions }),
+        const saveWriter = async (data: ExtendedWriterOutput, keySeed: string) => {
+          stagesState.writer = {
+            ...(data.html !== undefined && { html: data.html }),
+            markdown: data.markdown,
+            wordCount: data.wordCount,
+            estimatedReadingTime: data.estimatedReadingTime,
+            ...(data.blocks !== undefined && { blocks: data.blocks as unknown as Array<Record<string, unknown>> }),
+            ...(data.contentVersion !== undefined && { contentVersion: data.contentVersion }),
+            visualSuggestions: data.visualSuggestions ?? [],
+            ...(data.imageSuggestions !== undefined && { imageSuggestions: data.imageSuggestions }),
+          };
+          await svc.saveStageCheckpoint(lease, {
+            workflowType: "content_generation",
+            stage: "writing",
+            stages: stagesState,
+            meta,
+            stageIdempotencyKey: computeStageIdempotencyKey(lease.jobId, "writing", keySeed),
+          });
         };
-        await svc.saveStageCheckpoint(lease, {
-          workflowType: "content_generation",
-          stage: "writing",
-          stages: stagesState,
-          meta,
-          stageIdempotencyKey: computeStageIdempotencyKey(lease.jobId, "writing", outline.title),
-        });
+        writerData = writerRes.data;
+        await saveWriter(writerData, outline.title);
+
+        // Saved first, so a job that stops during the edit continues with the draft
+        if (input.enableEditorPass) {
+          ctx.signal?.throwIfAborted();
+          const edit = await editArticle({
+            markdown: writerData.markdown,
+            title: outline.title,
+            language: ctx.locale === "vi" ? "vi" : "en",
+            authorInput: input.contentBrief.authorInput,
+            fixedOpening: outline.opening,
+            model: input.modelOverride,
+            userId: ctx.userId,
+            brandVoice: ctx.brandVoice,
+            brandVoiceId: ctx.brandVoiceId,
+            signal: ctx.signal,
+          });
+          if (edit.applied) {
+            writerData = withMarkdown(writerData, edit.markdown);
+            await saveWriter(writerData, `${outline.title}:edited`);
+          }
+        }
       }
 
       // Stage 3 (Opt-in WP6.3): Fact-Check (reuse persisted factCheck checkpoint if already completed)

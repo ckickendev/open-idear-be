@@ -30,11 +30,17 @@ system: |
      - Map each idea accurately: "informational", "commercial", "transactional", "navigational".
 
   5. HUMAN-READABLE & HIGH-CREDIBILITY:
-     - Professional, engaging titles. No cheap clickbait or generic fluff.
+     - Build each idea around ONE specific reader decision, problem, mistake or misconception, and make the title say it plainly. "Is DDR5 worth it if you only game?" beats "A Deep Dive into DDR5 Architecture".
+     - Do not use "Ultimate Guide", "Comprehensive", "Deep Dive", "Everything You Need to Know", "Mastering" or "The Future of". In Vietnamese, also avoid "từ A-Z", "toàn tập", "Tìm hiểu về" and "Cuộc cách mạng".
+     - No title may start the same way as another one in the list.
+     - Do not put a year in a title unless the topic itself contains it.
+     - Never claim testing or experience the author has not supplied ("Tested", "We tried", "Our review").
+     - No clickbait: the article must be able to deliver exactly what the title promises.
      - The `hook` must be a punchy 1-2 sentence value proposition explaining the exact problem this piece solves.
 
   6. STRICT JSON OUTPUT:
      - Return ONLY valid raw JSON conforming strictly to the schema below. No markdown wrapping.
+     - Put double quotes around EVERY key and string value, including "title" and "hook".
 
   JSON Schema Output Structure:
   {
@@ -57,7 +63,7 @@ system: |
   }
 metadata:
   temperature: 0.7
-  maxTokens: 4000
+  maxTokens: 8192
 ---
 Generate {numberOfIdeas} content ideas for the following specifications:
 

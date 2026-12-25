@@ -1,7 +1,7 @@
 const { Service, ConsoleLogger } = require("../core");
 const { User } = require("../models");
 const { makeRandomNumber, makeRandomString, makeRandomAvatar } = require("../utils/function");
-const { ServerException, ForbiddenException, UnauthorizedException, NotFoundException } = require("../exceptions");
+const { ServerException, NotFoundException } = require("../exceptions");
 const sendEmailHandler = require("../utils/sendEmailOptions");
 const { confirmTokenEmail, confirmResetPass } = require("../utils/emailTemplate");
 const bcrypt = require("bcrypt");

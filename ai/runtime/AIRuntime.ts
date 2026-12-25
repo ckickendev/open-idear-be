@@ -18,6 +18,7 @@ export interface RuntimeRequestOptions {
   readonly maxOutputTokens?: number | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly timeoutMs?: number | undefined;
+  readonly thinkingLevel?: "low" | "medium" | "high" | undefined;
   readonly schema?: ZodSchema<any> | undefined;
 }
 
@@ -179,6 +180,7 @@ export class AIRuntime {
       ...(options.model !== undefined && { model: options.model }),
       ...(options.temperature !== undefined && { temperature: options.temperature }),
       ...(options.maxOutputTokens !== undefined && { maxOutputTokens: options.maxOutputTokens }),
+      ...(options.thinkingLevel !== undefined && { thinkingLevel: options.thinkingLevel }),
     };
   }
 }

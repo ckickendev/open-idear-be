@@ -1,1 +1,0 @@
-// Deprecated: Webpack is no longer used in this project.

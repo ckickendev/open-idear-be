@@ -2,7 +2,6 @@ const mongoose = require("mongoose");
 const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "../.env") });
 
-const { Course, Post, PostTranslation, Category } = require("../models");
 const globalSearchService = require("../services/globalSearch.services");
 
 async function runTests() {

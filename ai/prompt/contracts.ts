@@ -260,7 +260,12 @@ export const DEFAULT_PROMPT_VARIABLE_CONTRACTS: Record<string, PromptVariableCon
     ],
     optionalDefaults: {
       existingCategories: "None provided",
+      authorInput: "None",
     },
+  },
+  "content-studio-editor": {
+    required: ["article", "title", "language", "authorInput", "fixedOpening"],
+    optionalDefaults: { writingStyle: "" },
   },
   "content-studio-outline": {
     required: [
@@ -274,6 +279,12 @@ export const DEFAULT_PROMPT_VARIABLE_CONTRACTS: Record<string, PromptVariableCon
       "length",
       "objective",
     ],
+    optionalDefaults: {
+      format: "Explainer",
+      angle: "Not specified",
+      authorInput: "None",
+      writingStyle: "None",
+    },
   },
   diagram: {
     required: ["diagramTypeInstructions", "editorContent"],

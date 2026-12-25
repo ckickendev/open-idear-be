@@ -131,6 +131,7 @@ export abstract class BaseAgent<TInput extends Record<string, any> = Record<stri
       ...(options.modelOverride !== undefined && { modelOverride: options.modelOverride }),
       ...(options.temperatureOverride !== undefined && { temperatureOverride: options.temperatureOverride }),
       ...(options.maxTokensOverride !== undefined && { maxTokensOverride: options.maxTokensOverride }),
+      ...(options.resumeOnBreak !== undefined && { resumeOnBreak: options.resumeOnBreak }),
       ...(options.signal !== undefined && { signal: options.signal }),
       ...(resolvedUserId && { userId: resolvedUserId }),
       ...(resolvedFeatureId && { featureId: resolvedFeatureId }),

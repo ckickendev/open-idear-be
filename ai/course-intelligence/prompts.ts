@@ -5,7 +5,7 @@
 
 export const COURSE_INTELLIGENCE_PROMPTS = {
   version: "v1.0",
-  model: "gemini-2.5-flash",
+  model: "gemini-3.5-flash-lite",
 
   buildAnalysisPrompt: (params: {
     title: string;

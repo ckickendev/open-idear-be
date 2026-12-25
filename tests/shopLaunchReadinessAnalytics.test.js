@@ -1,9 +1,9 @@
 require("ts-node/register");
 const assert = require("assert");
 const mongoose = require("mongoose");
-const { shopAnalyticsService, shopOrderService } = require("../services");
+const { shopAnalyticsService } = require("../services");
 const { ShopAnalyticsEvent, ShopProduct, ShopOrder } = require("../models");
-const { BadRequestException, NotFoundException } = require("../exceptions");
+const { BadRequestException } = require("../exceptions");
 const { analyticsEventRateLimiter } = require("../middlewares/shopRateLimit.middleware");
 
 async function runTests() {

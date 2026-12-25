@@ -15,7 +15,6 @@
 
 import assert from "node:assert";
 import { AIContextCollector, getLanguageInstructions } from "../ai/context";
-import { BaseAgent } from "../ai/agent/base.agent";
 import { TranslatorSchema } from "../ai/agent/translator.schema";
 import { TranslatorAgent } from "../ai/agent/translator.agent";
 import { ArticleTranslationWorkflow } from "../ai/workflow/translation.workflow";
@@ -47,34 +46,19 @@ async function runTests() {
       assert(input.sourceLocale === "en", "Expected sourceLocale to be en");
       assert(input.targetLocale === "vi", "Expected targetLocale to be vi");
       const content = input.sourceContent || input.content || "";
-      assert(content.includes("```typescript"), "Code block must reach agent input");
-      assert(content.includes("https://example.com/assets/arch.png"), "Image reference must reach agent");
+      assert(!content.includes("ioredis"), "Code must be replaced by a token before it reaches the agent");
+      assert(content.includes("[[OI_KEEP_"), "Protected blocks must reach the agent as tokens");
 
       return {
         success: true,
         data: {
           title: "Bộ nhớ đệm hiệu năng cao với Redis (High-Performance Caching)",
           description: "Bộ nhớ đệm (caching) là thành phần then chốt cho các hệ thống quy mô lớn.",
-          content: [
-            "# Bộ nhớ đệm hiệu năng cao với Redis (High-Performance Caching)",
-            "",
-            "Bộ nhớ đệm (caching) đóng vai trò sống còn đối với các ứng dụng quy mô lớn.",
-            "",
-            "![Architecture Diagram](https://example.com/assets/arch.png)",
-            "",
-            "## Cài đặt mã nguồn (Code Implementation)",
-            "",
-            "```typescript",
-            "import Redis from 'ioredis';",
-            "const redis = new Redis();",
-            "await redis.set('key', 'value', 'EX', 3600);",
-            "```",
-            "",
-            "| Phân tầng Cache | Độ trễ (Latency) |",
-            "| :--- | :--- |",
-            "| L1 Trong bộ nhớ (In-Memory) | < 1ms |",
-            "| L2 Redis | 2-5ms |",
-          ].join("\n"),
+          // Tokens are returned untouched, like a model that follows the instructions
+          content: content.replace(
+            "# High-Performance Caching with Redis",
+            "# Bộ nhớ đệm hiệu năng cao với Redis (High-Performance Caching)"
+          ),
           slug: "bo-nho-dem-hieu-nang-cao-voi-redis",
           seo: {
             metaTitle: "Bộ nhớ đệm hiệu năng cao với Redis",
@@ -211,6 +195,7 @@ async function runTests() {
 
     assert(result.title.includes("Redis"), "Translated title preserved key terms");
     assert(result.content.includes("```typescript"), "Code blocks must be preserved identically");
+    assert(result.content.includes("await redis.set('key', 'value', 'EX', 3600);"), "Code must be restored after translation");
     assert(result.content.includes("https://example.com/assets/arch.png"), "Image URLs must be preserved");
     assert(result.content.includes("| Phân tầng Cache |"), "Markdown tables must be preserved");
     assert(result.slug === "bo-nho-dem-hieu-nang-cao-voi-redis", "Localized slug was generated");

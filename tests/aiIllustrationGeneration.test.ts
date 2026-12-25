@@ -14,7 +14,8 @@
 require("dotenv").config();
 const Asset = require("../models/asset.schema");
 const { imageGeneratorRegistry } = require("../ai/image/imageGenerator.registry");
-const { imageGenerationService, ImageGenerationService } = require("../services/imageGeneration.service");
+const sharp = require("sharp");
+const { imageGenerationService } = require("../services/imageGeneration.service");
 const AIController = require("../controllers/ai.controller");
 
 function assert(condition: boolean, message: string): void {
@@ -111,6 +112,20 @@ async function runTests() {
   });
 
   // ─── TEST 6: End-to-End Generation Flow ──────────────────────────────────────
+  // Fake provider: these tests must not depend on Google or Pollinations being up
+  imageGeneratorRegistry.register({
+    id: "gemini-imagen",
+    displayName: "Fake Gemini",
+    isAvailable: true,
+    generate: async (req: any) => ({
+      buffer: await sharp({ create: { width: 32, height: 18, channels: 3, background: "#336699" } }).png().toBuffer(),
+      mimeType: "image/png",
+      revisedPrompt: req.prompt,
+      model: "gemini-fake-image",
+      seed: req.seed ?? 1,
+    }),
+  });
+
   await test("imageGenerationService generates valid illustration asset", async () => {
     const result = await imageGenerationService.generateTechnicalIllustration({
       prompt: "Kafka Distributed Event Streaming",

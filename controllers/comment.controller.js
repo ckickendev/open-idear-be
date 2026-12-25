@@ -1,8 +1,8 @@
 const express = require("express");
 const { Controller } = require("../core");
-const { commentService, postService } = require("../services");
+const { commentService } = require("../services");
 const mongoose = require("mongoose");
-const { Comment, Post } = require("../models"); 
+const { Comment } = require("../models"); 
 const asyncHandler = require("../utils/asyncHandler");
 const { loadMoreReplies } = require("../utils/parseComment");
 const { AuthMiddleware } = require("../middlewares/auth.middleware");

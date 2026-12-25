@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 
-const BACKEND_URL = process.env.BACKEND_URL || "http://localhost:3000";
+// The avatar images are in the website's public folder, not on this server
+const FRONTEND_URL = String(process.env.ROOT_FRONTEND || "http://localhost:3000").trim().replace(/\/+$/, "");
 const randomAvatars = [
   "cat.png", "dog.png", "dolphin.png", "elephant.png", "fish.png",
   "hippo.png", "lion.png", "monkey.png", "pengiun.png", "shark.png",
@@ -23,7 +24,7 @@ const makeRandomNumber = (length) => {
 
 const makeRandomAvatar = () => {
   const randomIndex = crypto.randomInt(0, randomAvatars.length);
-  return `${BACKEND_URL}/icon/profile/${randomAvatars[randomIndex]}`;
+  return `${FRONTEND_URL}/icon/profile/${randomAvatars[randomIndex]}`;
 };
 
 // const slugify = (str) => {

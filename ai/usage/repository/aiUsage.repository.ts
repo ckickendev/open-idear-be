@@ -13,9 +13,6 @@ import { Types } from "mongoose";
 import { AIUsage, type IAIUsage } from "../../../models/aiUsage.schema";
 import type {
   CreateAIUsageDTO,
-  TopFeatureAnalyticsDTO,
-  ProviderDistributionDTO,
-  DailyGenerationDTO,
   AdminSummaryMetricsDTO,
 } from "../dto/aiUsage.dto";
 

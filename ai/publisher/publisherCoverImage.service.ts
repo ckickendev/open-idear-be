@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { PublisherImageAgent } from "../agent/publisher/publisherImage.agent";
 import cloudinary from "../../utils/cloudinary";
 import { imageSearchService } from "../../services/imageSearch.service";
+import { ImageGenerationUnavailableError } from "../image/imageGenerationUnavailable.error";
 const MediaModel = require("../../models/media.schema");
 
 export interface CoverImageResult {
@@ -129,9 +130,9 @@ export class PublisherCoverImageService {
         }
       }
     } catch (err: any) {
-      console.warn(`[PublisherCoverImageService] Cloudinary upload fallback to CDN URL: ${err.message}`);
-      // If Cloudinary couldn't fetch from the AI generator, use high-resolution Unsplash fallback banner
-      cdnUrl = `https://images.unsplash.com/photo-1550745165-9bc0b252726f?auto=format&fit=crop&w=1200&h=630&q=80`;
+      // No cover is better than an unrelated stock photo saved as an AI image
+      console.warn(`[PublisherCoverImageService] AI cover image failed: ${err?.message}`);
+      throw new ImageGenerationUnavailableError("IMAGE_PROVIDER_UNAVAILABLE");
     }
 
     // 4. Save to Media Library Database (MongoDB)

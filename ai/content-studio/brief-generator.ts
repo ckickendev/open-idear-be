@@ -9,11 +9,11 @@
 // =============================================================================
 
 import {
-  aiExecutionFacade,
   classifyAIError,
   ConcurrencyLimitError,
   executeProviderWithPolicy,
 } from "../execution";
+import { executePlanning } from "./planning-execution";
 import { providerRegistry } from "../provider";
 import { promptRegistry, PromptBuilder } from "../prompt";
 import { BrandVoiceService, type BrandVoiceProfile } from "../brand-voice";
@@ -25,6 +25,9 @@ import {
   type ContentBrief,
   type GenerateBriefInput,
   GenerateBriefInputSchema,
+  normalizeAngle,
+  normalizeInputStarters,
+  resolveArticleFormat,
 } from "./schemas";
 
 export class BriefGeneratorService {
@@ -76,10 +79,11 @@ export class BriefGeneratorService {
       searchIntent: idea.searchIntent || "informational",
       keywords: (idea.keywords && idea.keywords.length > 0 ? idea.keywords.join(", ") : idea.title),
       existingCategories: categoriesHint,
+      authorInput: validated.authorInput || "None",
     };
 
     try {
-      const facadeResult = await aiExecutionFacade.execute<ContentBrief>({
+      const facadeResult = await executePlanning<ContentBrief>({
         scope: "content_studio",
         featureId: "content_studio_brief",
         promptName: CONTENT_STUDIO_BRIEF_PROMPT_NAME,
@@ -91,11 +95,10 @@ export class BriefGeneratorService {
         ...(options.brandVoice !== undefined ? { brandVoice: options.brandVoice } : {}),
         ...(options.brandVoiceId !== undefined ? { brandVoiceId: options.brandVoiceId } : {}),
         responseFormat: "json",
-        defaultModel: "fast",
       });
 
       if (facadeResult.data && facadeResult.data.targetAudience) {
-        return facadeResult.data;
+        return this.withPlanning(facadeResult.data, promptInput.contentType);
       }
       if (facadeResult.error && this.isNonFallbackError(facadeResult.error)) {
         throw facadeResult.error;
@@ -110,6 +113,18 @@ export class BriefGeneratorService {
     }
 
     return this.fallbackDirectGeneration(promptInput, language, options);
+  }
+
+  private withPlanning(brief: ContentBrief, contentType?: string): ContentBrief {
+    if (!brief) return brief;
+    // authorInput belongs to the author, so ignore one the AI may have written
+    const { authorInput: _ignored, ...rest } = brief;
+    return {
+      ...rest,
+      format: resolveArticleFormat(brief.format, contentType),
+      angle: normalizeAngle(brief.angle),
+      inputStarters: normalizeInputStarters(brief.inputStarters),
+    };
   }
 
   private async fallbackDirectGeneration(
@@ -159,7 +174,7 @@ export class BriefGeneratorService {
       ];
     } catch {
       const systemPrompt = [
-        `You are an expert editorial planner for OpenIdear. Generate a structured Content Brief in JSON ({ targetAudience, tone, length, category, objective }).`,
+        `You are an expert editorial planner for OpenIdear. Generate a structured Content Brief in JSON ({ targetAudience, tone, length, category, objective, format, angle: { reader, question, opinion, surprise }, inputStarters: first-person lines with ___ for every fact }).`,
         bvInstructions,
       ]
         .filter(Boolean)
@@ -168,7 +183,7 @@ export class BriefGeneratorService {
         { role: "system", content: systemPrompt },
         {
           role: "user",
-          content: `Title: ${promptInput.title}\nHook: ${promptInput.hook}\nCategory: ${promptInput.category}\nKeywords: ${promptInput.keywords}\nAvailable System Categories: ${promptInput.existingCategories}`,
+          content: `Title: ${promptInput.title}\nHook: ${promptInput.hook}\nCategory: ${promptInput.category}\nKeywords: ${promptInput.keywords}\nAvailable System Categories: ${promptInput.existingCategories}\nAuthor's input: ${promptInput.authorInput}`,
         },
       ];
     }
@@ -179,7 +194,7 @@ export class BriefGeneratorService {
           messages,
           {
             temperature: 0.3,
-            maxOutputTokens: 1500,
+            maxOutputTokens: 2500,
             signal,
           }
         ),
@@ -199,7 +214,7 @@ export class BriefGeneratorService {
       }
     );
 
-    return response.data;
+    return this.withPlanning(response.data, promptInput.contentType);
   }
 }
 

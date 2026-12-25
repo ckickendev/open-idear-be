@@ -3,6 +3,7 @@ const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
 const { AuthMiddleware } = require("../middlewares/auth.middleware");
 const { aiTextLimiter } = require("../middlewares/aiRateLimit.middleware");
+const { validateSelectableModelId } = require("../ai/config/models");
 const { EditingWorkflow, aiFeatureRegistry } = require("../ai");
 const {
   AI_INPUT_LIMITS,
@@ -71,6 +72,11 @@ class EditorController extends Controller {
       }
     }
 
+    const modelCheck = validateSelectableModelId(req.body.model);
+    if (!modelCheck.valid) {
+      return res.status(400).json({ error: modelCheck.error });
+    }
+
     // Validate and resolve action against centralized aiFeatureRegistry
     let feature;
     try {
@@ -110,6 +116,7 @@ class EditorController extends Controller {
       },
       {
         ...(userId && { userId }),
+        ...(modelCheck.modelId && { modelOverride: modelCheck.modelId }),
         ...(explicitBrandVoice !== undefined && { brandVoice: explicitBrandVoice }),
         ...(explicitBrandVoiceId !== undefined && { brandVoiceId: explicitBrandVoiceId }),
         context: {

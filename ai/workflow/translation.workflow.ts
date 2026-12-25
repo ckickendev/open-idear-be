@@ -48,6 +48,9 @@ export interface ArticleTranslationWorkflowOptions {
 const TOKEN_PRESERVATION_INSTRUCTION =
   "CRITICAL: Preserve every placeholder token like [[OI_KEEP_0]], [[OI_KEEP_1]], etc. verbatim and in the exact same structural position. Never translate, alter, wrap, renumber, or delete any [[OI_KEEP_*]] token.";
 
+const IMAGE_TEXT_INSTRUCTION =
+  'Every <figcaption data-oi-caption="N"> or <figcaption data-oi-alt="N"> element holds the caption or alt text of the image token next to it. Translate the text inside, and keep the element, its attribute and its position exactly as they are.';
+
 function hasTranslatableText(chunk: string): boolean {
   const withoutTokens = chunk.replace(/\[\[\s*OI_KEEP_\d+\s*\]\]/g, "");
   const withoutHtmlTags = withoutTokens.replace(/<[^>]+>/g, "");
@@ -133,6 +136,7 @@ export class ArticleTranslationWorkflow extends Workflow<
           baseInstructions,
           partInstruction,
           expectedTokens.size > 0 ? TOKEN_PRESERVATION_INSTRUCTION : "",
+          chunk.includes("<figcaption data-oi-") ? IMAGE_TEXT_INSTRUCTION : "",
           extraReminder || "",
         ]
           .filter(Boolean)

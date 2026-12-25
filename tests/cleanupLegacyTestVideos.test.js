@@ -1,5 +1,4 @@
 const assert = require("assert");
-const mongoose = require("mongoose");
 const { isTestVideoAsset } = require("../scripts/cleanupLegacyTestVideos");
 
 console.log("==================================================================");

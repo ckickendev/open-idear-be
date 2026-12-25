@@ -40,6 +40,8 @@ const { CollectionItem } = require("./collectionItem.schema");
 const { VisualAnalytics } = require("./visualAnalytics.schema");
 const { AICredential } = require("./aiCredential.schema");
 const PostTranslation = require("./postTranslation.schema");
+const ConnectorKey = require("./connectorKey.schema");
+const WritingStyle = require("./writingStyle.schema");
 const ShopCategory = require("./shopCategory.schema");
 const ShopProduct = require("./shopProduct.schema");
 const {
@@ -53,6 +55,8 @@ const {
 } = require("./shopAnalyticsEvent.schema");
 
 module.exports = {
+  ConnectorKey,
+  WritingStyle,
   User,
   Category,
   Comment,

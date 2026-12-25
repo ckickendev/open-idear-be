@@ -1,4 +1,3 @@
-const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
 const { NotFoundException, BadRequestException } = require("../exceptions");
 const { Enrollment, Course, Chapter, Lesson } = require("../models");

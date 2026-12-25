@@ -1,6 +1,5 @@
 const mongoose = require("mongoose");
 const { MediaAsset } = require("../../../models");
-const aiSuggestionService = require("../../aiSuggestion.services");
 const aiSemanticSearchService = require("../../aiSemanticSearch.services");
 
 class AssetResolverService {
