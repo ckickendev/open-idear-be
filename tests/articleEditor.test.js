@@ -65,6 +65,28 @@ async function main() {
   assert.strictEqual((await edit({ fixedOpening: "You have a full basket." })).applied, false);
   console.log("✓ a section with an invented, lost or changed fact keeps its draft text");
 
+  const guide = [
+    "Bạn sắp lắp RAM.",
+    "## Cần chuẩn bị gì\n\n> **Thông tin nhanh:**\n> - Thời gian: 15-30 phút\n\n- [ ] **Tua vít:** mở nắp máy\n- [ ] **RAM mới:** đúng loại",
+    "## Bước 1: Tháo nắp máy\n\n> **Cảnh báo:** Rút điện trước khi mở máy.\n\nMở nắp máy thật nhẹ tay.\n\n> **Mẹo:** Nhẹ tay thôi.\n\n> **Kiểm tra:** Bạn thấy hai khe RAM.",
+  ].join("\n\n");
+  const editGuide = () => edit({ markdown: guide, language: "vi" });
+  for (const change of [
+    (a) => a.replace("> **Kiểm tra:** Bạn thấy hai khe RAM.", "Bạn thấy hai khe RAM."),
+    (a) => a.replace("> **Cảnh báo:** Rút điện trước khi mở máy.\n\n", ""),
+    (a) => a.replace("**Cảnh báo:**", "**Rút điện:**"),
+    (a) => a.replace("- [ ] **Tua vít:** mở nắp máy\n", ""),
+    (a) => a.replace("- [ ] **Tua vít:**", "- **Tua vít:**"),
+  ]) {
+    reply(change);
+    result = await editGuide();
+    assert.deepStrictEqual([result.applied, result.reason, result.markdown], [false, "unsafe", guide]);
+  }
+  reply((article) => article.replace("> **Mẹo:** Nhẹ tay thôi.\n\n", "").replace("Bạn thấy hai khe RAM.", "Hai khe RAM hiện ra."));
+  result = await editGuide();
+  assert(result.applied && !result.markdown.includes("Mẹo") && result.markdown.includes("Hai khe RAM hiện ra."));
+  console.log("✓ warnings, checks and checklist items cannot be lost, but a repeated tip can be cut");
+
   for (const change of [
     (a) => a.replace("## Price", "## Cost"),
     (a) => a.slice(0, a.indexOf("## Price")),

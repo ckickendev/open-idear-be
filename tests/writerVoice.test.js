@@ -24,6 +24,9 @@ async function main() {
   assert.strictEqual(voiceRules("v1"), voiceRules("v2"));
   for (const part of ["OPENING", "NO ASCII ART", "NEVER INVENT EXPERIENCE", "KNOWLEDGE, NOT A DIARY", "DEPTH", "VIETNAMESE"]) assert(voiceRules("v2").includes(part));
   for (const version of ["v1", "v2"]) assert((await promptRegistry.get("writer", version)).system.includes("HUMAN VOICE"));
+  for (const part of ["WHEN RULES CONFLICT", "NO INVENTED FREQUENCY", "HOW-TO STEPS", "CALLOUT LABELS"]) assert(voiceRules("v2").includes(part), part);
+  assert(!/most common problem comes first/i.test(voiceRules("v2")), "the table must not ask for an invented ranking");
+  for (const version of ["v1", "v2"]) assert((await promptRegistry.get("writer", version)).system.includes("complete ALL sections"));
   console.log("✓ both writing paths share the same voice rules");
 
   const { lengthDirective } = require("../ai/agent/writer.agent");

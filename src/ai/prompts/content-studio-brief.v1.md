@@ -50,7 +50,7 @@ system: |
      - "reader": one specific person in a specific situation, not a job title. Example: "Someone with a working DDR4 PC who is about to buy a new motherboard".
      - "question": the exact question in that person's head, in their own words.
      - "opinion": one clear, defensible position that some readers will disagree with. Not "it depends". If it depends, say on what and which way.
-     - "surprise": one true fact, trade-off or consequence this reader probably does not expect. Use a number only if you are confident it is correct.
+     - "surprise": one true fact, trade-off or consequence this reader probably does not expect. Use a number only if you are confident it is correct. Do not say how often something happens ("most", "phần lớn") without a figure from the AUTHOR'S INPUT, and do not call something required ("must", "bắt buộc") when it is only recommended. This also holds for "opinion".
      Write 1-2 plain sentences for each, in the same language as the title. Never claim that the author tested, bought or measured something, unless the AUTHOR'S INPUT says so.
      If there is AUTHOR'S INPUT, take "opinion" and "surprise" from it whenever it contains them. Do not add details to it, and keep what each number refers to: "about 40 seconds the first time" is not "40 seconds slower".
 

@@ -54,6 +54,14 @@ const FIRST_PERSON = {
   vi: /(?<!\p{L})(?:tôi|mình|tui|tớ)(?!\p{L})/iu,
 } as const;
 
+/**
+ * Boxes a reader relies on: warnings, checks and the summary of a guide. Tips and takeaways may be cut.
+ * The labels are the ones the website knows (LABELS in guideBlocks.ts, frontend).
+ */
+const PROTECTED_CALLOUT =
+  /^[ \t]*>[ \t]*(?:\*\*\s*(warning|cảnh báo|chú ý|danger|caution|nguy hiểm|cẩn thận|check|how to check|kiểm tra|cách kiểm tra|at a glance|tóm tắt|thông tin nhanh)\s*:?\s*\*\*|\[!(warning|danger|caution|check)\])/gimu;
+const TASK_ITEM = /^[ \t]*(?:>[ \t]*)?[-*+][ \t]+\[[ xX]\][ \t]+\S/gm;
+
 const countWords = (text: string): number => text.split(/\s+/).filter(Boolean).length;
 const flatten = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -93,6 +101,10 @@ function factualNumbers(text: string): Set<string> {
 
 const matches = (text: string, pattern: RegExp): string => (text.match(pattern) ?? []).sort().join("\n");
 
+/** The labels of the protected boxes, in order. */
+const protectedCallouts = (text: string): string =>
+  [...text.normalize("NFC").matchAll(PROTECTED_CALLOUT)].map((m) => (m[1] ?? m[2] ?? "").toLowerCase()).join("|");
+
 /** Why an edited section cannot be used, or null when it is safe. */
 export function findSectionProblem(
   before: string,
@@ -111,6 +123,8 @@ export function findSectionProblem(
   }
   const tableRow = /^\s*\|.*\|\s*$/gm;
   if ((before.match(tableRow) ?? []).length !== (after.match(tableRow) ?? []).length) return "changed_table";
+  if (protectedCallouts(before) !== protectedCallouts(after)) return "changed_callout";
+  if ((after.match(TASK_ITEM) ?? []).length < (before.match(TASK_ITEM) ?? []).length) return "lost_checklist_item";
 
   if ([...factualNumbers(after)].some((n) => !context.knownNumbers.has(n))) return "new_number";
   if (!FIRST_PERSON[context.language].test(before) && FIRST_PERSON[context.language].test(after)) return "new_first_person";
