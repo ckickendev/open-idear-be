@@ -15,12 +15,18 @@ export class GeminiVisionProvider implements ImageAIProvider {
       const response = await axios.get(imageUrl, {
         responseType: "arraybuffer",
         timeout: 15000, // 15 seconds network timeout
-        signal: options?.signal,
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
 
       const buffer = Buffer.from(response.data, "binary");
       const base64Data = buffer.toString("base64");
-      const mimeType = response.headers["content-type"] || "image/jpeg";
+      const rawContentType = response.headers["content-type"];
+      const mimeType =
+        (typeof rawContentType === "string"
+          ? rawContentType
+          : Array.isArray(rawContentType)
+            ? rawContentType[0]
+            : "") || "image/jpeg";
 
       // 2. Resolve default provider registry client
       const provider = providerRegistry.getDefault();
@@ -49,7 +55,7 @@ export class GeminiVisionProvider implements ImageAIProvider {
         model: "vision",
         temperature: promptDef.metadata?.temperature ?? 0.2,
         maxOutputTokens: promptDef.metadata?.maxTokens ?? 500,
-        signal: options?.signal,
+        ...(options?.signal ? { signal: options.signal } : {}),
       };
 
       // 5. Call Provider JSON endpoint

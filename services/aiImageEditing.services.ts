@@ -21,7 +21,7 @@ import crypto from "crypto";
 import sharp from "sharp";
 import mongoose from "mongoose";
 import axios from "axios";
-import cloudinary from "../utils/cloudinary";
+const cloudinary = require("../utils/cloudinary");
 import {
   aiImageEditService,
   type EditOperation,
@@ -143,7 +143,13 @@ class AIImageEditingOrchestratorService {
       signal: signal as any,
     });
     const sourceBuffer = Buffer.from(downloadResponse.data);
-    const sourceMimeType: string = downloadResponse.headers["content-type"] || "image/jpeg";
+    const rawContentType = downloadResponse.headers["content-type"];
+    const sourceMimeType: string =
+      (typeof rawContentType === "string"
+        ? rawContentType
+        : Array.isArray(rawContentType)
+          ? rawContentType[0]
+          : "") || "image/jpeg";
 
     // ── 3. Edit ───────────────────────────────────────────────────────────────
     const editResult = await aiConcurrencyLimiter.runWithPermit(

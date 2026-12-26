@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import sharp from "sharp";
-import { Service } from "../core";
+const { Service } = require("../core");
 
 export interface DuplicateMatch {
   mediaId: string;
@@ -94,7 +94,7 @@ export class DuplicateDetectionService extends Service {
   async checkDuplicates(
     userId: string,
     buffer: Buffer,
-    originalFilename: string
+    _originalFilename: string
   ): Promise<DuplicateCheckResult> {
     const { MediaAsset } = require("../models");
 

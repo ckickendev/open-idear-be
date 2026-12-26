@@ -251,7 +251,7 @@ async function runTests() {
       success: true,
       featureId: "rewrite",
       userId: new Types.ObjectId().toString(),
-      tokenUsage: { promptTokens: 50, completionTokens: 100, totalTokens: 150 },
+      tokenUsage: { inputTokens: 50, outputTokens: 100, totalTokens: 150 },
       estimatedCost: 0.0002,
     };
 

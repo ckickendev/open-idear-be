@@ -141,7 +141,7 @@ test("Comments: saving works and replies load page by page", async () => {
   assert.equal((await call("GET", `/comments/getPostComments?postId=${id()}`)).status, 200);
 });
 
-test("Published edits refresh pages once per burst; drafts and failures do not", async () => {
+test("Publishing refreshes pages once per burst; saved edits and failures do not", async () => {
   const received = [];
   const frontend = await listen((req, res) => {
     let raw = "";
@@ -155,18 +155,22 @@ test("Published edits refresh pages once per burst; drafts and failures do not",
   let post = { author: member._id, published: false, translations: [{ locale: "en", published: false }] };
   postService.getPostById = async () => post;
   postService.updatePost = async () => ({});
+  postService.publicPost = async () => ({});
   const save = (user) => call("PATCH", "/post/update", { user, body: { postId: String(id()), title: "T" } });
 
   assert.equal((await save(member)).status, 200);
-  post = { ...post, author: id(), published: true };
-  assert.equal((await save(member)).status, 403);
+  post = { ...post, published: true };
+  assert.equal((await save(member)).status, 200);
+  const publish = () => call("POST", "/post/public", { user: member, body: { publicInfo: { postId: String(id()) } } });
+  post = { ...post, author: id() };
+  assert.equal((await publish()).status, 403);
   await wait(3300);
-  assert.equal(received.length, 0, "draft or rejected edits send nothing");
+  assert.equal(received.length, 0, "saved edits and rejected requests send nothing");
 
   post = { ...post, author: member._id };
-  await save(member);
-  await save(member);
-  await save(member);
+  await publish();
+  await publish();
+  await publish();
   await wait(3300);
   assert.equal(received.length, 1, "a burst sends one request");
   const [{ url, raw, signature }] = received;

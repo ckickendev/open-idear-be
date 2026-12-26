@@ -18,7 +18,7 @@ export class OpenAIImageGenerator implements ImageGenerator {
   }
 
   async generate(
-    request: GenerateIllustrationRequest
+    _request: GenerateIllustrationRequest
   ): Promise<GeneratedIllustrationResult> {
     throw new Error(
       `OpenAI image generation provider (${this.id}) is not active in this environment.`
@@ -35,7 +35,7 @@ export class IdeogramImageGenerator implements ImageGenerator {
   }
 
   async generate(
-    request: GenerateIllustrationRequest
+    _request: GenerateIllustrationRequest
   ): Promise<GeneratedIllustrationResult> {
     throw new Error(
       `Ideogram image generation provider (${this.id}) is not active in this environment.`

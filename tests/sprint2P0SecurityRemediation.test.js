@@ -10,7 +10,7 @@
  *   2. Ownership & Admin Authorization (401 anonymous, 403 cross-user/spoofed profileId, 200 owner/admin)
  *   3. Private Field Stripping (`aiContext`, `translation.aiContext`, `author.email`, credentials, `del_flag`)
  *   4. Bilingual Translation Visibility (`getPostBySlug`, `getPostByID`, `getPostByAuthorId` when default locale is unpublished)
- *   5. ArticleVersion History & Version Snapshot Access Control (anonymous 404 without DB writes; cross-user 403; owner/admin 200)
+ *   5. ArticleVersion History & Version Snapshot Access Control (anonymous 401 without DB writes; cross-user 403; owner/admin 200)
  *   6. Public Collection Draft/Trash Filtering & SearchPostTool Public Enforcement
  *   7. Backend Defense-in-Depth HTML Sanitization on Persistence (`PostService.addPost`, `updatePost`, `ArticleVersionService`)
  */
@@ -28,6 +28,7 @@ const models = require("../models");
 const {
   Post,
   PostTranslation,
+  PostDraft,
   ArticleVersion,
   User,
   Category,
@@ -686,6 +687,8 @@ async function runTests() {
     });
   });
 
+  patch(PostDraft, "find", () => makeQuery([], {}));
+  patch(PostDraft, "findById", () => makeQuery([], {}, { single: true }));
   patch(PostTranslation, "find", (filter = {}, proj = null) => {
     const q = makeQuery(translationsDb, filter, { single: false });
     if (proj) q.select(proj);
@@ -984,29 +987,22 @@ async function runTests() {
     });
 
     // ── 6. ArticleVersion History & Snapshot Endpoints (/articles & /post aliases)
-    await test("6. Article version endpoints block anonymous draft/deleted access (404, zero DB writes), block cross-user draft access (403), allow owner/admin & public published", async () => {
+    await test("6. Article version endpoints are for the owner and admins only (401 anonymous, 403 other users, zero DB writes)", async () => {
       const beforeCreates = articleVersionCreateCalls;
-      recordedPostFindOneFilters.length = 0;
 
-      // Anonymous draft history & version -> 404, DB query includes published:true, del_flag:0, zero DB writes
+      // Anonymous draft history & version -> 401, zero DB writes
       const anonDraftHistory = await requestJson("GET", "/articles/confidential-unpublished-draft/history");
-      assert.strictEqual(anonDraftHistory.status, 404);
+      assert.strictEqual(anonDraftHistory.status, 401);
 
       const anonDraftHistoryById = await requestJson("GET", `/articles/${draftPostId}/history`);
-      assert.strictEqual(anonDraftHistoryById.status, 404);
-      assert.ok(
-        recordedPostFindOneFilters.some(
-          (f) => toIdStr(f._id) === toIdStr(draftPostId) && f.published === true && f.del_flag === 0
-        ),
-        "Anonymous /articles/:id/history must enforce { published: true, del_flag: 0 } at DB query level"
-      );
+      assert.strictEqual(anonDraftHistoryById.status, 401);
 
       const anonDraftVersionAlias = await requestJson("GET", "/post/confidential-unpublished-draft/version/1.0");
-      assert.strictEqual(anonDraftVersionAlias.status, 404);
+      assert.strictEqual(anonDraftVersionAlias.status, 401);
 
-      // Anonymous soft-deleted post history & version -> 404
+      // Anonymous soft-deleted post history -> 401
       const anonDeletedHistory = await requestJson("GET", "/articles/trashed-soft-deleted-post/history");
-      assert.strictEqual(anonDeletedHistory.status, 404);
+      assert.strictEqual(anonDeletedHistory.status, 401);
       assert.strictEqual(articleVersionCreateCalls, beforeCreates, "Anonymous GET requests must perform zero ArticleVersion DB writes");
 
       // Authenticated non-owner accessing another user's draft history & version -> 403
@@ -1033,20 +1029,19 @@ async function runTests() {
       });
       assert.strictEqual(adminDraftVersion.status, 200);
 
-      // Anonymous public reader accessing PUBLISHED non-deleted article history & version -> 200, no email, sanitized HTML
-      const anonPubHistory = await requestJson("GET", "/articles/published-distributed-systems-guide/history");
-      assert.strictEqual(anonPubHistory.status, 200);
-      assertNoPrivateDataInPublicPayload(anonPubHistory.body, "GET /articles/:slug/history");
-      assert.strictEqual(anonPubHistory.body.history[0].author.email, undefined);
-
-      const anonPubVersion = await requestJson("GET", "/articles/published-distributed-systems-guide/version/1.0");
-      assert.strictEqual(anonPubVersion.status, 200);
-      assertNoPrivateDataInPublicPayload(anonPubVersion.body, "GET /articles/:slug/version/1.0");
-      assert.strictEqual(anonPubVersion.body.version.author.email, undefined);
-      assert.ok(
-        !anonPubVersion.body.version.html.toLowerCase().includes("<script"),
-        "Version snapshot HTML returned to clients must have legacy <script> tags stripped"
-      );
+      // A published article keeps its old texts private too
+      for (const path of ["history", "version/1.0"]) {
+        const url = `/articles/published-distributed-systems-guide/${path}`;
+        assert.strictEqual((await requestJson("GET", url)).status, 401);
+        assert.strictEqual((await requestJson("GET", url, { token: attackerToken })).status, 403);
+        const owned = await requestJson("GET", url, { token: ownerToken });
+        assert.strictEqual(owned.status, 200);
+        assertNoPrivateDataInPublicPayload(owned.body, `GET ${url}`);
+        assert.ok(
+          !(owned.body.version?.html || "").toLowerCase().includes("<script"),
+          "Version snapshot HTML returned to clients must have legacy <script> tags stripped"
+        );
+      }
     });
 
     // ── 7. Public Feeds, Search, Likes, Bookmarks, Categories & Collections ───

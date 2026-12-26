@@ -68,7 +68,13 @@ export class PollinationsImageGenerator implements ImageGenerator {
 
         if (response.status === 200 && response.data && response.data.length > 1000) {
           const buffer = Buffer.from(response.data);
-          const mimeType = response.headers["content-type"] || "image/jpeg";
+          const rawContentType = response.headers["content-type"];
+          const mimeType =
+            (typeof rawContentType === "string"
+              ? rawContentType
+              : Array.isArray(rawContentType)
+                ? rawContentType[0]
+                : "") || "image/jpeg";
           return {
             buffer,
             mimeType,

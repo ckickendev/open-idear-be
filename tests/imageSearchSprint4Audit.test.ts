@@ -13,6 +13,7 @@
 //  8. Fallback policy: stock preferred, AI generation never automatic
 // =============================================================================
 
+export {};
 require("dotenv").config();
 const { imageSearchService, MockTechnicalStockProvider } = require("../services/imageSearch.service");
 const { imageImportService } = require("../services/imageImport.service");

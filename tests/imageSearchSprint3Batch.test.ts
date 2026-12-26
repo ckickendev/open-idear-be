@@ -11,6 +11,7 @@
 //  6. Route registration for /ai/v1/images/batch-search in AIController
 // =============================================================================
 
+export {};
 require("dotenv").config();
 const { imageSearchService, ImageSearchService } = require("../services/imageSearch.service");
 const AIController = require("../controllers/ai.controller");

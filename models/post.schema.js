@@ -12,9 +12,10 @@ const postSchema = new Schema(
     slug: { type: String, required: true, unique: true, trim: true, lowercase: true },
     description: { type: String, default: "", trim: true },
     background: { type: String, default: "", trim: true },
-    content: { type: String, required: true },
+    // A draft may still be empty, or hold only images
+    content: { type: String, default: "" },
     markdown: { type: String, default: "" },
-    text: { type: String, required: true },
+    text: { type: String, default: "" },
     author: { type: mongoose.Schema.Types.ObjectId, ref: "user", required: true },
     category: { type: mongoose.Schema.Types.ObjectId, ref: "category" },
     tags: {
@@ -22,6 +23,8 @@ const postSchema = new Schema(
       default: []
     },
     published: { type: Boolean, default: false },
+    /** First publication in any language. Unset on posts published before this field existed: use createdAt. */
+    publishedAt: { type: Date },
     views: { type: Number, default: 0 },
     likes: {
       type: [{ type: mongoose.Schema.Types.ObjectId, ref: "user" }],

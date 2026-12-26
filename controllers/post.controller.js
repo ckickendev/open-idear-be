@@ -380,7 +380,8 @@ class PostController extends Controller {
 
         const updatedPost = await postService.publicPost(publicInfo.postId, publicInfo, locale);
 
-        res.status(200).json({ message: "Post published successfully", post: updatedPost });
+        const publicPath = locale === "vi" ? `/vi/post/${post.slug}` : `/post/${post.slug}`;
+        res.status(200).json({ message: "Post published successfully", post: updatedPost, publicPath });
     });
 
     changePublicManager = asyncHandler(async (req, res) => {
@@ -445,10 +446,6 @@ class PostController extends Controller {
             return res.status(403).json({ message: "You are not the author of this post" });
         }
 
-        // Draft autosaves change nothing public, so they must not clear cached pages
-        res.locals.skipRevalidation =
-            !post.published && !post.translations?.some((translation) => translation.published);
-
         // Strict field allowlist: generic update must never modify published, author, or del_flag
         const updatedPost = await postService.updatePost(postId, {
             title,
@@ -467,6 +464,26 @@ class PostController extends Controller {
             seo,
         }, locale);
         res.status(200).json({ message: "Post updated successfully", post: updatedPost });
+    });
+
+    discardDraft = asyncHandler(async (req, res) => {
+        if (!req.userInfo?._id) {
+            return res.status(401).json({ message: "Unauthorized" });
+        }
+        const { postId } = req.body || {};
+        if (!postId) {
+            return res.status(400).json({ message: "postId is required" });
+        }
+        const locale = extractLocale(req) || "en";
+        const post = await postService.getPostById(postId, locale);
+        if (!post) return res.status(404).json({ message: "Post not found" });
+
+        const access = hasPostOwnershipOrAdmin(post, req.userInfo);
+        if (!access.authorized) {
+            return res.status(403).json({ message: "You are not the author of this post" });
+        }
+        await postService.discardDraft(post._id, locale);
+        res.status(200).json({ message: "Unpublished changes discarded" });
     });
 
     updateStatus = asyncHandler(async (req, res) => {
@@ -551,7 +568,8 @@ class PostController extends Controller {
         this._router.post(`${this._rootPath}/cleanTrash`, AdminMiddleware, this.cleanTrash);
         this._router.post(`${this._rootPath}/public`, AuthMiddleware, revalidateOnSuccess("post"), this.public);
         this._router.patch(`${this._rootPath}/changePublicManager`, AuthMiddleware, revalidateOnSuccess("post"), this.changePublicManager);
-        this._router.patch(`${this._rootPath}/update`, AuthMiddleware, revalidateOnSuccess("post"), this.update);
+        this._router.patch(`${this._rootPath}/update`, AuthMiddleware, this.update); // Changes nothing public, so no page refresh
+        this._router.post(`${this._rootPath}/discardDraft`, AuthMiddleware, this.discardDraft);
         this._router.patch(`${this._rootPath}/status/:id`, AdminMiddleware, revalidateOnSuccess("post"), this.updateStatus);
         this._router.patch(`${this._rootPath}/followUser`, AuthMiddleware, this.followUser);
         this._router.patch(`${this._rootPath}/markPost`, AuthMiddleware, this.markedPost);

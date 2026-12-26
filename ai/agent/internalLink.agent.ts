@@ -10,6 +10,7 @@
 
 import { BaseAgent } from "./base.agent";
 import { InternalLinkSchema, type InternalLinkOutput } from "./internalLink.schema";
+export type { InternalLinkOutput } from "./internalLink.schema";
 import type { AgentOptions, AgentResult } from "./types";
 const { Post } = require("../../models");
 
@@ -43,6 +44,7 @@ export class InternalLinkAgent extends BaseAgent<InternalLinkInput, InternalLink
           insertedSlugs: [],
         },
         executionTimeMs: 0,
+        estimatedCost: 0,
       };
     }
 
@@ -92,6 +94,7 @@ export class InternalLinkAgent extends BaseAgent<InternalLinkInput, InternalLink
           insertedSlugs: [],
         },
         executionTimeMs: 0,
+        estimatedCost: 0,
       };
     }
 

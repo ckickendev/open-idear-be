@@ -31,16 +31,16 @@ export interface GenerateIllustrationRequest {
   readonly aspectRatio?: AspectRatio | string;
 
   /** Optional seed for reproducible regeneration */
-  readonly seed?: number;
+  readonly seed?: number | undefined;
 
   /** Optional user identifier */
-  readonly userId?: string;
+  readonly userId?: string | undefined;
 
   /** Optional suggestion ID linking to AI visual suggestion */
-  readonly suggestionId?: string;
+  readonly suggestionId?: string | undefined;
 
   /** Cooperative cancellation signal */
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface GeneratedIllustrationResult {

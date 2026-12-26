@@ -1,5 +1,5 @@
 import axios from "axios";
-import { Service } from "../core";
+const { Service } = require("../core");
 import { providerRegistry } from "../ai";
 import { executeProviderWithPolicy } from "../ai/execution/retryPolicy";
 
@@ -72,7 +72,14 @@ export class OCRService extends Service {
         throw new Error("Downloaded image payload is empty.");
       }
 
-      const headerMime = normalizeMimeType(imageResponse?.headers?.["content-type"]);
+      const rawHeaderMime = imageResponse?.headers?.["content-type"];
+      const headerMime = normalizeMimeType(
+        typeof rawHeaderMime === "string"
+          ? rawHeaderMime
+          : Array.isArray(rawHeaderMime)
+            ? rawHeaderMime[0]
+            : undefined
+      );
       const resolvedMimeType = normalizedInputMime || headerMime || "image/jpeg";
       if (!SUPPORTED_OCR_MIME_TYPES.has(resolvedMimeType)) {
         throw new Error(`Unsupported image MIME type for OCR: "${resolvedMimeType}"`);

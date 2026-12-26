@@ -1,8 +1,9 @@
 const mongoose = require("mongoose");
-const { Post, PostTranslation, ArticleVersion } = require("../models");
+const { Post, PostTranslation, PostDraft, ArticleVersion } = require("../models");
 const {
   NotFoundException,
   ForbiddenException,
+  ConflictException,
 } = require("../exceptions");
 const { isAdminUser } = require("../middlewares/auth.middleware");
 const {
@@ -11,6 +12,9 @@ const {
   calculateReadTime,
   sanitizeRichContentIfHtml,
 } = require("../utils/articleContract");
+
+const postService = require("./post.services");
+const { draftId } = require("./postDraft.services");
 
 const VERSION_AUTHOR_SELECT = `${PUBLIC_AUTHOR_SELECT} role`;
 
@@ -55,92 +59,16 @@ class ArticleVersionService {
 
   /**
    * Finds post by slug or by ObjectId string.
-   * When `publicOnly === true`, enforces `{ published: true, del_flag: 0 }` at the database query level
-   * and verifies that any matched or active translation is published.
    *
    * @param {string} slugOrId
-   * @param {{ publicOnly?: boolean }} [options]
    * @returns {Promise<any>}
    */
-  async findPostBySlugOrId(slugOrId, options = {}) {
+  async findPostBySlugOrId(slugOrId) {
     if (!slugOrId) return null;
-    const publicOnly = Boolean(options.publicOnly);
     const trimmed = String(slugOrId).trim();
     const normalizedSlug = trimmed.toLowerCase();
     const isHexObjectId =
       mongoose.Types.ObjectId.isValid(trimmed) && /^[0-9a-fA-F]{24}$/.test(trimmed);
-
-    if (publicOnly) {
-      let post = null;
-      if (isHexObjectId) {
-        post = await Post.findOne({
-          _id: trimmed,
-          published: true,
-          del_flag: 0,
-        }).populate("author", VERSION_AUTHOR_SELECT);
-      }
-
-      if (!post && PostTranslation && typeof PostTranslation.findOne === "function") {
-        const publishedTrans = await PostTranslation.findOne({
-          slug: normalizedSlug,
-          published: true,
-        }).lean();
-        if (publishedTrans?.postId) {
-          post = await Post.findOne({
-            _id: publishedTrans.postId,
-            published: true,
-            del_flag: 0,
-          }).populate("author", VERSION_AUTHOR_SELECT);
-        }
-      }
-
-      if (!post) {
-        const candidate = await Post.findOne({
-          slug: normalizedSlug,
-          published: true,
-          del_flag: 0,
-        }).populate("author", VERSION_AUTHOR_SELECT);
-        if (candidate) {
-          if (PostTranslation && typeof PostTranslation.countDocuments === "function") {
-            const totalTrans = await PostTranslation.countDocuments({ postId: candidate._id });
-            if (totalTrans > 0) {
-              const matchingPublishedSlug = await PostTranslation.findOne({
-                postId: candidate._id,
-                slug: normalizedSlug,
-                published: true,
-              }).lean();
-              if (matchingPublishedSlug) {
-                post = candidate;
-              }
-            } else {
-              post = candidate;
-            }
-          } else {
-            post = candidate;
-          }
-        }
-      }
-
-      if (
-        post &&
-        isHexObjectId &&
-        PostTranslation &&
-        typeof PostTranslation.countDocuments === "function"
-      ) {
-        const totalTrans = await PostTranslation.countDocuments({ postId: post._id });
-        if (totalTrans > 0) {
-          const pubTrans = await PostTranslation.countDocuments({
-            postId: post._id,
-            published: true,
-          });
-          if (pubTrans === 0) {
-            return null;
-          }
-        }
-      }
-
-      return post;
-    }
 
     let post = null;
     if (isHexObjectId) {
@@ -187,66 +115,42 @@ class ArticleVersionService {
   }
 
   /**
-   * Resolves post for read endpoints (`getVersionHistory`, `getVersionContent`) enforcing:
-   * - Unauthenticated viewers: `{ published: true, del_flag: 0 }` at DB query level (404 otherwise), no DB writes.
-   * - Authenticated viewers: drafts/deleted posts require owner or admin authorization (403 otherwise).
+   * Finds the article for the read endpoints. The history holds text that the author has since
+   * changed or removed, so only the author and admins may read it.
    *
    * @param {string} slugOrId
    * @param {{ viewer?: any, enforceVisibility?: boolean }} [options]
-   * @returns {Promise<{ post: any, isPublicViewer: boolean }>}
+   * @returns {Promise<any>}
    */
-  async resolveAuthorizedPostForRead(slugOrId, options = {}) {
-    if (!options.enforceVisibility) {
-      const post = await this.findPostBySlugOrId(slugOrId, { publicOnly: false });
-      if (!post) {
-        throw new NotFoundException(`Article "${slugOrId}" not found`);
-      }
-      return { post, isPublicViewer: false };
-    }
-
-    const viewer = options.viewer || null;
-    if (!viewer?._id) {
-      const post = await this.findPostBySlugOrId(slugOrId, { publicOnly: true });
-      if (!post) {
-        throw new NotFoundException(`Article "${slugOrId}" not found`);
-      }
-      return { post, isPublicViewer: true };
-    }
-
-    const post = await this.findPostBySlugOrId(slugOrId, { publicOnly: false });
+  async findPostForHistory(slugOrId, options = {}) {
+    const post = await this.findPostBySlugOrId(slugOrId);
     if (!post) {
       throw new NotFoundException(`Article "${slugOrId}" not found`);
     }
-
-    const isOwnerOrAdmin = this.canViewerModifyArticle(post, viewer);
-    const isPubliclyVisible =
-      Boolean(post.published) && (post.del_flag === 0 || post.del_flag === undefined);
-
-    if (!isPubliclyVisible && !isOwnerOrAdmin) {
+    if (options.enforceVisibility && !this.canViewerModifyArticle(post, options.viewer)) {
       throw new ForbiddenException(
-        "Access denied. Draft or deleted article versions are restricted to the author or an admin."
+        "Access denied. Only the article owner or an admin can see its version history."
       );
     }
+    return post;
+  }
 
-    // If a non-owner authenticated user requested an unpublished localized slug on a partially published post, deny access
-    if (!isOwnerOrAdmin && PostTranslation && typeof PostTranslation.findOne === "function") {
-      const trimmed = String(slugOrId || "").trim();
-      const isHexObjectId =
-        mongoose.Types.ObjectId.isValid(trimmed) && /^[0-9a-fA-F]{24}$/.test(trimmed);
-      if (!isHexObjectId) {
-        const slugTrans = await PostTranslation.findOne({
-          postId: post._id,
-          slug: trimmed.toLowerCase(),
-        }).lean();
-        if (slugTrans && !slugTrans.published) {
-          throw new ForbiddenException(
-            "Access denied. Draft translation versions are restricted to the author or an admin."
-          );
-        }
-      }
-    }
+  /** Versions of one language, newest first. Versions without a language are in the default one. */
+  _versionsOf(post, locale) {
+    const isDefault = locale === (post.defaultLocale || "en");
+    return ArticleVersion.find({
+      articleId: post._id,
+      locale: isDefault ? { $in: [locale, null] } : locale,
+    }).sort({ createdAt: -1 });
+  }
 
-    return { post, isPublicViewer: !isOwnerOrAdmin };
+  /** Whether a version holds the same text as the saved article. */
+  _isSameText(version, article) {
+    return (
+      (version.html || "") === (article.content || "") &&
+      (version.markdown || "") === (article.markdown || "") &&
+      JSON.stringify(version.blocks || []) === JSON.stringify(article.blocks || [])
+    );
   }
 
   /**
@@ -363,6 +267,7 @@ class ArticleVersionService {
     try {
       initialVersion = await ArticleVersion.create({
         articleId: post._id,
+        locale: targetLocale,
         version: "1.0",
         markdown: initialMarkdown,
         html: initialHtml,
@@ -395,74 +300,45 @@ class ArticleVersionService {
 
   /**
    * GET /articles/:slug/history
-   * Retrieves full version timeline for an article.
+   * Versions of one language of an article, newest first.
    *
    * @param {string} slugOrId
-   * @param {{ viewer?: any, enforceVisibility?: boolean }} [options]
+   * @param {{ viewer?: any, enforceVisibility?: boolean, locale?: string }} [options]
    * @returns {Promise<object>}
    */
   async getVersionHistory(slugOrId, options = {}) {
-    const { post, isPublicViewer } = await this.resolveAuthorizedPostForRead(slugOrId, options);
+    const post = await this.findPostForHistory(slugOrId, options);
+    await this.ensureInitialVersion(post);
 
-    // Only write lazy initial version for authorized owner/admin or internal calls; never mutate DB on public GET
-    if (!isPublicViewer) {
-      await this.ensureInitialVersion(post);
-    }
-
-    const versions = await ArticleVersion.find({ articleId: post._id })
-      .sort({ createdAt: -1 })
-      .populate("createdBy", PUBLIC_AUTHOR_SELECT);
-
-    const currentVersionNumber = post.latestVersion || "1.0";
-
-    const history =
-      versions.length > 0
-        ? versions.map((v) => ({
-            id: v._id.toString(),
-            version: v.version,
-            changelog: v.changelog || "",
-            source: v.source,
-            createdAt: v.createdAt,
-            author: {
-              id: v.createdBy?._id?.toString() || "",
-              username: v.createdBy?.username || "Anonymous",
-              name: v.createdBy?.name || "",
-              avatar: v.createdBy?.avatar || v.createdBy?.avatarUrl || "",
-            },
-            isCurrent: v.version === currentVersionNumber,
-          }))
-        : [
-            {
-              id: post._id.toString(),
-              version: "1.0",
-              changelog: "Initial version",
-              source: "manual",
-              createdAt: post.createdAt || new Date(),
-              author: {
-                id: post.author?._id?.toString() || post.author?.toString() || "",
-                username: post.author?.username || "Anonymous",
-                name: post.author?.name || "",
-                avatar: post.author?.avatar || post.author?.avatarUrl || "",
-              },
-              isCurrent: true,
-            },
-          ];
+    const locale = ["en", "vi"].includes(options.locale) ? options.locale : post.defaultLocale || "en";
+    const translation = await PostTranslation.findOne({ postId: post._id, locale }).lean();
+    const versions = await this._versionsOf(post, locale).populate("createdBy", PUBLIC_AUTHOR_SELECT);
 
     return {
       article: {
         id: post._id.toString(),
-        title: post.title,
-        slug: post.slug,
-        latestVersion: currentVersionNumber,
-        published: post.published,
+        title: translation?.title || post.title,
+        slug: translation?.slug || post.slug,
+        locale,
+        latestVersion: versions[0]?.version || "1.0",
+        published: postService.isLive(post, translation, locale),
       },
-      history,
+      history: versions.map((version, index) => ({
+        id: version._id.toString(),
+        version: version.version,
+        changelog: version.changelog || "",
+        source: version.source,
+        createdAt: version.createdAt,
+        author: this._describeAuthor(version.createdBy),
+        // The article may have been edited since its newest version was saved
+        isCurrent: index === 0 && this._isSameText(version, translation || post),
+      })),
     };
   }
 
   /**
    * GET /articles/:slug/version/:version
-   * Retrieves full content of a specific historical version.
+   * Full content of one version, with the article in the language of that version.
    *
    * @param {string} slugOrId
    * @param {string} versionNumber
@@ -470,47 +346,31 @@ class ArticleVersionService {
    * @returns {Promise<object>}
    */
   async getVersionContent(slugOrId, versionNumber, options = {}) {
-    const { post, isPublicViewer } = await this.resolveAuthorizedPostForRead(slugOrId, options);
+    const post = await this.findPostForHistory(slugOrId, options);
+    await this.ensureInitialVersion(post);
 
-    if (!isPublicViewer) {
-      await this.ensureInitialVersion(post);
-    }
-
-    const cleanVersion = String(versionNumber || "").trim();
-    let versionDoc = await ArticleVersion.findOne({
+    const versionDoc = await ArticleVersion.findOne({
       articleId: post._id,
-      version: cleanVersion,
+      version: String(versionNumber || "").trim(),
     }).populate("createdBy", PUBLIC_AUTHOR_SELECT);
-
-    if (!versionDoc && isPublicViewer && cleanVersion === "1.0") {
-      const existingCount = await ArticleVersion.countDocuments({ articleId: post._id });
-      if (existingCount === 0) {
-        versionDoc = {
-          _id: post._id,
-          version: "1.0",
-          markdown: post.markdown || "",
-          html: sanitizeRichContentIfHtml(post.content || ""),
-          blocks: post.blocks || [],
-          changelog: "Initial version",
-          source: "manual",
-          createdAt: post.createdAt || new Date(),
-          createdBy: post.author,
-        };
-      }
-    }
-
     if (!versionDoc) {
       throw new NotFoundException(
         `Version "${versionNumber}" not found for article "${post.title}"`
       );
     }
 
+    const locale = versionDoc.locale || post.defaultLocale || "en";
+    const translation = await PostTranslation.findOne({ postId: post._id, locale }).lean();
+    const [newest] = await this._versionsOf(post, locale).limit(1);
+    const isNewest = !newest || newest._id.toString() === versionDoc._id.toString();
+
     return {
       article: {
         id: post._id.toString(),
-        title: post.title,
-        slug: post.slug,
-        latestVersion: post.latestVersion || "1.0",
+        title: translation?.title || post.title,
+        slug: translation?.slug || post.slug,
+        locale,
+        latestVersion: newest?.version || versionDoc.version,
         authorId: post.author?._id ? post.author._id.toString() : post.author?.toString(),
       },
       version: {
@@ -522,14 +382,18 @@ class ArticleVersionService {
         changelog: versionDoc.changelog || "",
         source: versionDoc.source,
         createdAt: versionDoc.createdAt,
-        author: {
-          id: versionDoc.createdBy?._id?.toString() || "",
-          username: versionDoc.createdBy?.username || "Anonymous",
-          name: versionDoc.createdBy?.name || "",
-          avatar: versionDoc.createdBy?.avatar || versionDoc.createdBy?.avatarUrl || "",
-        },
-        isCurrent: versionDoc.version === (post.latestVersion || "1.0"),
+        author: this._describeAuthor(versionDoc.createdBy),
+        isCurrent: isNewest && this._isSameText(versionDoc, translation || post),
       },
+    };
+  }
+
+  _describeAuthor(user) {
+    return {
+      id: user?._id?.toString() || "",
+      username: user?.username || "Anonymous",
+      name: user?.name || "",
+      avatar: user?.avatar || user?.avatarUrl || "",
     };
   }
 
@@ -617,6 +481,7 @@ class ArticleVersionService {
       try {
         newVersion = await ArticleVersion.create({
           articleId: post._id,
+          locale: targetLocale,
           version: nextVersion,
           markdown: finalMarkdown,
           html: finalHtml,
@@ -686,13 +551,14 @@ class ArticleVersionService {
 
   /**
    * PATCH /articles/:id/rollback/:version
-   * Creates a NEW version from an old version. Never mutates history and never auto-publishes.
+   * Brings back an old version without changing what readers see. A live article gets it as
+   * unpublished edits; a private one gets it at once, as a NEW version. Never mutates history.
    *
    * @param {string} postId
    * @param {string} userId
    * @param {string} targetVersionNumber
    * @param {string} [customChangelog]
-   * @param {{ userRole?: number | string, locale?: string }} [options]
+   * @param {{ userRole?: number | string, locale?: string, overwriteDraft?: boolean }} [options]
    * @returns {Promise<object>}
    */
   async rollbackVersion(postId, userId, targetVersionNumber, customChangelog, options = {}) {
@@ -704,12 +570,11 @@ class ArticleVersionService {
     // Ownership or admin check
     this.assertCanModifyArticle(post, userId, options);
 
-    const targetLocale = ["en", "vi"].includes(options.locale)
-      ? options.locale
-      : post.defaultLocale || "en";
+    const defaultLocale = post.defaultLocale || "en";
+    const requestedLocale = ["en", "vi"].includes(options.locale) ? options.locale : null;
 
     // Ensure baseline version exists
-    await this.ensureInitialVersion(post, targetLocale);
+    await this.ensureInitialVersion(post, requestedLocale || defaultLocale);
 
     const targetVersion = await ArticleVersion.findOne({
       articleId: post._id,
@@ -722,36 +587,24 @@ class ArticleVersionService {
       );
     }
 
+    // The text goes back to the language it was written in
+    const targetLocale = targetVersion.locale || requestedLocale || defaultLocale;
+    const translation = await PostTranslation.findOne({ postId: post._id, locale: targetLocale }).lean();
+    if (postService.isLive(post, translation, targetLocale)) {
+      return this._restoreIntoDraft(post, targetVersion, targetLocale, options);
+    }
+
     const changelog =
       customChangelog?.trim() || `Rollback to version ${targetVersionNumber}`;
 
-    let currentLatest = post.latestVersion || "1.0";
-    let nextVersion = this.calculateNextVersion(currentLatest, false);
-    let rollbackVersionDoc = null;
-
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        rollbackVersionDoc = await ArticleVersion.create({
-          articleId: post._id,
-          version: nextVersion,
-          markdown: targetVersion.markdown || "",
-          html: targetVersion.html || "",
-          blocks: targetVersion.blocks,
-          changelog,
-          createdBy: userId,
-          source: "manual",
-          createdAt: new Date(),
-        });
-        break;
-      } catch (err) {
-        if (err && err.code === 11000 && attempt < 2) {
-          currentLatest = await this.resolveLatestVersionString(post._id, nextVersion);
-          nextVersion = this.calculateNextVersion(currentLatest, false);
-          continue;
-        }
-        throw err;
-      }
-    }
+    const rollbackVersionDoc = await this._appendVersion(post, {
+      locale: targetLocale,
+      markdown: targetVersion.markdown || "",
+      html: targetVersion.html || "",
+      blocks: targetVersion.blocks,
+      changelog,
+      createdBy: userId,
+    });
 
     const restoredHtml = targetVersion.html || "";
     const restoredMarkdown = targetVersion.markdown || "";
@@ -761,11 +614,14 @@ class ArticleVersionService {
     // Update Post head with rolled back content (NEVER mutate published!)
     post.currentVersionId = rollbackVersionDoc._id;
     post.latestVersion = rollbackVersionDoc.version;
-    post.content = restoredHtml;
-    post.markdown = restoredMarkdown;
-    post.text = restoredText;
-    post.readtime = restoredReadtime;
-    post.blocks = targetVersion.blocks;
+    if (targetLocale === defaultLocale) {
+      // The parent holds a copy of the default language only
+      post.content = restoredHtml;
+      post.markdown = restoredMarkdown;
+      post.text = restoredText;
+      post.readtime = restoredReadtime;
+      post.blocks = targetVersion.blocks;
+    }
     post.updatedAt = new Date();
     await post.save();
 
@@ -795,7 +651,91 @@ class ArticleVersionService {
         latestVersion: post.latestVersion,
         published: Boolean(post.published),
       },
+      locale: targetLocale,
+      pendingPublish: false,
     };
+  }
+
+  /** Saves a new version, and tries the next number when another request took this one. */
+  async _appendVersion(post, fields) {
+    let version = this.calculateNextVersion(post.latestVersion || "1.0", false);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await ArticleVersion.create({
+          ...fields,
+          articleId: post._id,
+          version,
+          source: "manual",
+          createdAt: new Date(),
+        });
+      } catch (err) {
+        if (err?.code !== 11000 || attempt >= 2) throw err;
+        version = this.calculateNextVersion(await this.resolveLatestVersionString(post._id, version), false);
+      }
+    }
+  }
+
+  /** Readers must not see a restored text before the author publishes it, so it waits as unpublished edits. */
+  async _restoreIntoDraft(post, version, locale, { overwriteDraft = false } = {}) {
+    if (!overwriteDraft && (await PostDraft.exists({ _id: draftId(post._id, locale) }))) {
+      throw new ConflictException(
+        "This article has unpublished changes. Restoring an old version replaces their text."
+      );
+    }
+    const html = version.html || "";
+    const markdown = version.markdown || "";
+    const result = await postService.updatePost(
+      post._id,
+      {
+        content: html,
+        markdown,
+        text: stripHtmlToPlainText(html || markdown),
+        ...(version.blocks?.length ? { blocks: version.blocks } : {}),
+      },
+      locale,
+      { restoredFrom: version.version }
+    );
+    return {
+      message: result.hasUnpublishedChanges
+        ? `Version ${version.version} is ready in the editor. Readers see it after you publish the update.`
+        : `Version ${version.version} is already the live text.`,
+      version: {
+        id: version._id.toString(),
+        version: version.version,
+        changelog: version.changelog,
+        source: version.source,
+        createdAt: version.createdAt,
+      },
+      post: {
+        id: post._id.toString(),
+        title: post.title,
+        slug: post.slug,
+        latestVersion: post.latestVersion,
+        published: true,
+      },
+      locale,
+      pendingPublish: Boolean(result.hasUnpublishedChanges),
+    };
+  }
+
+  /** Adds the live text to the history, unless the newest version of this language already holds it. */
+  async recordLiveText(postId, locale, changelog) {
+    const post = await Post.findById(postId).lean();
+    const translation = await PostTranslation.findOne({ postId, locale }).lean();
+    const source = translation || post;
+    const [newest] = await this._versionsOf(post, locale).limit(1);
+    if (newest && this._isSameText(newest, source)) return null;
+    const saved = await this._appendVersion(post, {
+      locale,
+      markdown: source.markdown || "",
+      html: source.content || "",
+      blocks: source.blocks,
+      changelog,
+      createdBy: post.author,
+    });
+    await Post.updateOne({ _id: postId }, { $set: { currentVersionId: saved._id, latestVersion: saved.version } });
+    await PostTranslation.updateOne({ postId, locale }, { $set: { currentVersionId: saved._id } });
+    return saved;
   }
 }
 

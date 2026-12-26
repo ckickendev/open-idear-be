@@ -21,6 +21,11 @@ const articleVersionSchema = new Schema(
       required: true,
       index: true,
     },
+    /** Language of the content. Unset on versions saved before this field existed: the article's default language. */
+    locale: {
+      type: String,
+      enum: ["en", "vi"],
+    },
     version: {
       type: String, // e.g. "1.0", "1.1", "2.0"
       required: true,
@@ -30,9 +35,10 @@ const articleVersionSchema = new Schema(
       type: String,
       default: "",
     },
+    // Empty when the article is stored as Markdown or blocks
     html: {
       type: String,
-      required: true,
+      default: "",
     },
     blocks: {
       type: [Schema.Types.Mixed],

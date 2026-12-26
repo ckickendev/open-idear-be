@@ -84,8 +84,8 @@ export class AIUsageRepository {
       latency: Math.max(0, Math.round(dto.latency)),
       estimatedCostUSD: Math.max(0, Number((dto.estimatedCostUSD || 0).toFixed(6))),
       status: dto.status,
-      errorMessage: dto.errorMessage,
-      model: dto.model,
+      ...(dto.errorMessage !== undefined ? { errorMessage: dto.errorMessage } : {}),
+      ...(dto.model !== undefined ? { model: dto.model } : {}),
       ...(dto.createdAt && { createdAt: dto.createdAt }),
     });
   }

@@ -18,7 +18,7 @@
 
 import crypto from "crypto";
 import mongoose from "mongoose";
-import cloudinary from "../utils/cloudinary";
+const cloudinary = require("../utils/cloudinary");
 import { imageGeneratorRegistry } from "../ai/image/imageGenerator.registry";
 import type { IllustrationPreset, ImageGenerator } from "../ai/image/imageGenerator.interface";
 import { aiConcurrencyLimiter } from "../ai/execution/concurrencyLimiter";
@@ -28,14 +28,14 @@ const MediaAsset = require("../models/mediaAsset.schema");
 
 export interface GenerateTechnicalIllustrationOptions {
   prompt: string;
-  style?: IllustrationPreset | string;
-  aspectRatio?: string;
-  seed?: number;
-  userId?: string;
-  suggestionId?: string;
-  force?: boolean;
-  signal?: AbortSignal;
-  skipServiceRateLimit?: boolean;
+  style?: IllustrationPreset | string | undefined;
+  aspectRatio?: string | undefined;
+  seed?: number | undefined;
+  userId?: string | undefined;
+  suggestionId?: string | undefined;
+  force?: boolean | undefined;
+  signal?: AbortSignal | undefined;
+  skipServiceRateLimit?: boolean | undefined;
 }
 
 export interface ImageTelemetryEvent {
@@ -45,13 +45,13 @@ export interface ImageTelemetryEvent {
     | "image_generation_failed"
     | "image_generation_accepted"
     | "image_generation_regenerated";
-  provider?: string;
-  model?: string;
-  latency?: number;
-  userId?: string;
-  assetId?: string;
+  provider?: string | undefined;
+  model?: string | undefined;
+  latency?: number | undefined;
+  userId?: string | undefined;
+  assetId?: string | undefined;
   timestamp: Date;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, any> | undefined;
 }
 
 export class ImageGenerationService {

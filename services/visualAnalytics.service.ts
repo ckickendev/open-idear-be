@@ -60,17 +60,17 @@ export type VisualActionType =
   | "ai_image_inserted";
 
 export interface RecordVisualEventDTO {
-  userId?: string | mongoose.Types.ObjectId | null;
-  postId?: string | mongoose.Types.ObjectId | null;
-  heading?: string;
-  visualType?: string;
-  recommendation?: string;
-  recommendedAction?: string;
+  userId?: string | mongoose.Types.ObjectId | null | undefined;
+  postId?: string | mongoose.Types.ObjectId | null | undefined;
+  heading?: string | undefined;
+  visualType?: string | undefined;
+  recommendation?: string | undefined;
+  recommendedAction?: string | undefined;
   actionTaken: VisualActionType | string;
-  preset?: string | null;
-  prompt?: string | null;
-  confidence?: number | null;
-  metadata?: Record<string, any>;
+  preset?: string | null | undefined;
+  prompt?: string | null | undefined;
+  confidence?: number | null | undefined;
+  metadata?: Record<string, any> | undefined;
 }
 
 export interface VisualQualityMetrics {

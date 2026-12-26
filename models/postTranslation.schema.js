@@ -55,7 +55,7 @@ const postTranslationSchema = new Schema(
     },
     content: {
       type: String,
-      required: true,
+      default: "",
     },
     markdown: {
       type: String,
@@ -63,7 +63,7 @@ const postTranslationSchema = new Schema(
     },
     text: {
       type: String,
-      required: true,
+      default: "",
     },
     contentVersion: {
       type: String,

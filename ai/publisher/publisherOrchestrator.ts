@@ -48,12 +48,12 @@ export interface PublisherRunContext {
   plan?: PublisherPlan;
   writerOutput?: PublisherWriterOutput;
   seo?: PublisherSEOOutput;
-  coverImage?: CoverImageResult;
-  validation?: ValidationResult;
+  coverImage?: CoverImageResult | undefined;
+  validation?: ValidationResult | undefined;
   error?: {
     state: PublisherState;
     message: string;
-  };
+  } | undefined;
   updatedAt: string;
 }
 

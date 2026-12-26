@@ -53,10 +53,10 @@ export class PexelsProvider implements ImageSearchProvider {
 
   async searchImages(input: {
     query: string;
-    page?: number;
-    limit?: number;
-    orientation?: ImageOrientation;
-    userId?: string;
+    page?: number | undefined;
+    limit?: number | undefined;
+    orientation?: ImageOrientation | undefined;
+    userId?: string | undefined;
   }): Promise<ImageSearchResult[]> {
     const apiKey = process.env.PEXELS_API_KEY;
     if (!apiKey) {

@@ -17,8 +17,8 @@
 
 require("dotenv").config();
 import mongoose, { Types } from "mongoose";
-import { Post, PostTranslation, Comment, Like, ReadingProgress, Series } from "../models";
-import { postService } from "../services";
+const { Post, PostTranslation, Comment, Like, ReadingProgress, Series } = require("../models");
+const { postService } = require("../services");
 const { memoryCache } = require("../utils/cache");
 const PostController = require("../controllers/post.controller");
 

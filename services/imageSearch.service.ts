@@ -35,10 +35,10 @@ class AssetLibraryProvider implements ImageSearchProvider {
 
   async searchImages(input: {
     query: string;
-    page?: number;
-    limit?: number;
-    orientation?: ImageOrientation;
-    userId?: string;
+    page?: number | undefined;
+    limit?: number | undefined;
+    orientation?: ImageOrientation | undefined;
+    userId?: string | undefined;
   }): Promise<ImageSearchResult[]> {
     const { query, limit = 8, userId = null } = input;
     if (!query || !query.trim()) return [];
@@ -388,10 +388,10 @@ class MockTechnicalStockProvider implements ImageSearchProvider {
 
   async searchImages(input: {
     query: string;
-    page?: number;
-    limit?: number;
-    orientation?: ImageOrientation;
-    userId?: string;
+    page?: number | undefined;
+    limit?: number | undefined;
+    orientation?: ImageOrientation | undefined;
+    userId?: string | undefined;
   }): Promise<ImageSearchResult[]> {
     const { query, limit = 8 } = input;
     const q = (query || "").toLowerCase();

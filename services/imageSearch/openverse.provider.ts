@@ -64,10 +64,10 @@ export class OpenverseProvider implements ImageSearchProvider {
 
   async searchImages(input: {
     query: string;
-    page?: number;
-    limit?: number;
-    orientation?: ImageOrientation;
-    userId?: string;
+    page?: number | undefined;
+    limit?: number | undefined;
+    orientation?: ImageOrientation | undefined;
+    userId?: string | undefined;
   }): Promise<ImageSearchResult[]> {
     const cleanQ = (input.query || "").trim();
     if (!cleanQ) return [];

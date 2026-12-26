@@ -14,6 +14,7 @@
 //  9. Compatibility with existing Generate All Visuals and AI generation
 // =============================================================================
 
+export {};
 require("dotenv").config();
 const { rankCandidates, scoreCandidate } = require("../services/imageSearch/relevanceRanker");
 const { ImageSearchService } = require("../services/imageSearch.service");

@@ -136,12 +136,10 @@ export class BatchVisualService {
 
       // Step 4: Decision Engine Execution (SEARCH_IMAGE vs GENERATE_IMAGE/DIAGRAM)
       let insertedImageUrl: string | null = null;
-      let actionTaken: "searched" | "generated" = "generated";
       let isReused = false;
 
       // Rule: Product Review -> SEARCH_IMAGE
       if (rec.recommendation === "SEARCH_IMAGE" || rec.recommendedAction === "search" || rec.visualType === "product") {
-        actionTaken = "searched";
         try {
           const searchQuery = rec.searchQuery || rec.suggestedSearchQuery || `${sec.heading} product`;
           const searchResults = await imageSearchService.search(searchQuery, 4, userId ? userId.toString() : undefined);
@@ -183,13 +181,12 @@ export class BatchVisualService {
             confidence: rec.confidence,
           });
         } catch {
-          actionTaken = "generated";
+          // Fall through to generation path
         }
       }
 
       // Rule: Architecture / Concept -> GENERATE_IMAGE / DIAGRAM
       if (!insertedImageUrl) {
-        actionTaken = "generated";
         const prompt = rec.imagePrompt || rec.suggestedPrompt || `${sec.heading} technical visual`;
         const style = preferredStyle || rec.suggestedPreset || "isometric";
 
@@ -240,6 +237,11 @@ export class BatchVisualService {
             rebuiltSections.push(`${headingLine}\n\n${sec.content.trim()}`);
             continue;
           }
+        }
+
+        if (!insertedImageUrl) {
+          rebuiltSections.push(`${headingLine}\n\n${sec.content.trim()}`);
+          continue;
         }
 
         generatedCount++;

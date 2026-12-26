@@ -130,8 +130,6 @@ export class CourseTranscriptProvider implements ITranscriptProvider {
     let currentEnd = 0;
     let currentText = "";
 
-    const timeRegex = /(\d{2}):(\d{2}):(\d{2})\.(\d{3})|\s*(\d{2}):(\d{2})\.(\d{3})/;
-
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (line.includes("-->")) {

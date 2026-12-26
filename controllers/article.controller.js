@@ -2,7 +2,7 @@ const express = require("express");
 const { Controller } = require("../core");
 const asyncHandler = require("../utils/asyncHandler");
 const { revalidateOnSuccess } = require("../utils/revalidateFrontend");
-const { AuthMiddleware, OptionalAuthMiddleware } = require("../middlewares/auth.middleware");
+const { AuthMiddleware } = require("../middlewares/auth.middleware");
 const { articleVersionService } = require("../services/articleVersion.services");
 
 // =============================================================================
@@ -28,12 +28,14 @@ class ArticleController extends Controller {
   }
 
   /**
-   * GET /articles/:slug/history
+   * GET /articles/:slug/history?locale=en|vi
+   * Author and admins only, like the version content below.
    * Returns: version, changelog, source, createdAt, author
    */
   getHistory = asyncHandler(async (req, res) => {
     const { slug } = req.params;
     const result = await articleVersionService.getVersionHistory(slug, {
+      locale: req.query?.locale,
       viewer: req.userInfo || null,
       enforceVisibility: true,
     });
@@ -105,8 +107,8 @@ class ArticleController extends Controller {
 
   /**
    * PATCH /articles/:id/rollback/:version
-   * Creates a NEW version from an old version.
-   * Never mutates history.
+   * Brings back an old version. On a live article it waits in the author's draft until published;
+   * 409 when that draft already holds other changes, unless `overwriteDraft` is true.
    */
   rollback = asyncHandler(async (req, res) => {
     if (!req.userInfo?._id) {
@@ -114,7 +116,7 @@ class ArticleController extends Controller {
     }
     const { id, version } = req.params;
     const userId = req.userInfo._id;
-    const { changelog, locale } = req.body || {};
+    const { changelog, locale, overwriteDraft } = req.body || {};
 
     const result = await articleVersionService.rollbackVersion(
       id,
@@ -124,6 +126,7 @@ class ArticleController extends Controller {
       {
         userRole: req.userInfo.role,
         locale: locale || req.query?.locale,
+        overwriteDraft: overwriteDraft === true,
       }
     );
 
@@ -132,19 +135,21 @@ class ArticleController extends Controller {
       message: result.message,
       version: result.version,
       post: result.post,
+      locale: result.locale,
+      pendingPublish: result.pendingPublish,
     });
   });
 
   initController = () => {
     // Standard Sprint 1 REST routes: /articles/...
-    this._router.get(`${this._rootPath}/:slug/history`, OptionalAuthMiddleware, this.getHistory);
-    this._router.get(`${this._rootPath}/:slug/version/:version`, OptionalAuthMiddleware, this.getVersion);
+    this._router.get(`${this._rootPath}/:slug/history`, AuthMiddleware, this.getHistory);
+    this._router.get(`${this._rootPath}/:slug/version/:version`, AuthMiddleware, this.getVersion);
     this._router.post(`${this._rootPath}/:id/version`, AuthMiddleware, revalidateOnSuccess("post"), this.createVersion);
     this._router.patch(`${this._rootPath}/:id/rollback/:version`, AuthMiddleware, revalidateOnSuccess("post"), this.rollback);
 
     // Compatibility aliases under /post/...
-    this._router.get(`/post/:slug/history`, OptionalAuthMiddleware, this.getHistory);
-    this._router.get(`/post/:slug/version/:version`, OptionalAuthMiddleware, this.getVersion);
+    this._router.get(`/post/:slug/history`, AuthMiddleware, this.getHistory);
+    this._router.get(`/post/:slug/version/:version`, AuthMiddleware, this.getVersion);
     this._router.post(`/post/:id/version`, AuthMiddleware, revalidateOnSuccess("post"), this.createVersion);
     this._router.patch(`/post/:id/rollback/:version`, AuthMiddleware, revalidateOnSuccess("post"), this.rollback);
   };

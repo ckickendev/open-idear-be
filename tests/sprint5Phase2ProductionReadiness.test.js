@@ -493,8 +493,9 @@ async function run() {
       const origPostUpdate = Post.findByIdAndUpdate;
       try {
         const postId = oid("5301");
-        Post.findById = async () => ({ _id: postId, title: "Concurrent Post", slug: "concurrent-post", defaultLocale: "en" });
-        PostTranslation.findOne = async () => ({ postId, locale: "en", title: "Concurrent Post", slug: "concurrent-post" });
+        const query = (doc) => Object.assign(Promise.resolve(doc), { lean: async () => doc });
+        Post.findById = () => query({ _id: postId, title: "Concurrent Post", slug: "concurrent-post", defaultLocale: "en" });
+        PostTranslation.findOne = () => query({ postId, locale: "en", title: "Concurrent Post", slug: "concurrent-post" });
         PostTranslation.findOneAndUpdate = async () => ({ postId, locale: "en", title: "Concurrent Post", slug: "concurrent-post" });
         // Simulate concurrent deletion before parent Post update completes
         Post.findByIdAndUpdate = async () => null;

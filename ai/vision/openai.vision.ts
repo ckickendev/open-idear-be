@@ -57,7 +57,7 @@ Only return valid JSON.`
             "Content-Type": "application/json",
             Authorization: `Bearer ${this.apiKey}`,
           },
-          signal: options?.signal,
+          ...(options?.signal ? { signal: options.signal } : {}),
         }
       );
 

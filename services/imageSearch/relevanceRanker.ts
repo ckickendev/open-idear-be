@@ -18,13 +18,13 @@
 import type { ImageSearchResult } from "./imageSearchProvider.interface";
 
 export interface RankContext {
-  heading?: string;
-  articleTitle?: string;
-  sectionContent?: string;
-  visualType?: string;
-  searchQuery?: string;
-  imagePrompt?: string;
-  previouslySelectedUrls?: string[];
+  heading?: string | undefined;
+  articleTitle?: string | undefined;
+  sectionContent?: string | undefined;
+  visualType?: string | undefined;
+  searchQuery?: string | undefined;
+  imagePrompt?: string | undefined;
+  previouslySelectedUrls?: string[] | undefined;
 }
 
 export interface RankedImageResult extends ImageSearchResult {

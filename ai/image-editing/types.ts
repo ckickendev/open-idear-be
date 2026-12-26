@@ -78,7 +78,7 @@ export interface ImageEditRequest {
   readonly sourceMimeType: string;
   readonly params: ImageEditParams;
   /** Cooperative cancellation. */
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface ImageEditResult {

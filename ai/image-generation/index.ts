@@ -136,7 +136,6 @@ class AIImageGenerationService {
    * Returns metadata about all registered providers (for API capabilities endpoint).
    */
   getProviderMetadata(): Array<{ id: string; displayName: string; available: boolean; active: boolean }> {
-    const activeId = this.registry.listAvailable()[0]?.id ?? null;
     return this.registry.list().map((id) => {
       const p = this.registry.get(id);
       return {

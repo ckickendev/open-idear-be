@@ -37,6 +37,10 @@ export interface AIContext {
   readonly topic?: string;
   /** Custom operational directions appended by the user */
   readonly additionalInstructions?: string;
+  /** Optional registered AI feature identifier */
+  readonly featureId?: string | undefined;
+  /** Optional telemetry key associated with the feature */
+  readonly telemetryKey?: string | undefined;
 }
 
 export class AIContextCollector {

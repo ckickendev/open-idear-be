@@ -35,7 +35,7 @@ export interface ImageGenerationRequest {
    * Optional negative prompt — describe what to exclude.
    * Not all providers support this; they will silently ignore it.
    */
-  readonly negativePrompt?: string;
+  readonly negativePrompt?: string | undefined;
 
   /** Target output aspect ratio. Defaults to "1:1". */
   readonly aspectRatio?: AspectRatio;
@@ -47,7 +47,7 @@ export interface ImageGenerationRequest {
   readonly count?: number;
 
   /** AbortSignal for cooperative cancellation. */
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
 }
 
 // ─── Result ───────────────────────────────────────────────────────────────────

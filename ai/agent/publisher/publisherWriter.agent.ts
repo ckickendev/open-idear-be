@@ -17,7 +17,7 @@ import type { AgentOptions, AgentResult } from "../types";
 
 export interface PublisherWriterInput extends Record<string, any> {
   readonly plan: PublisherPlan;
-  readonly additionalInstructions?: string;
+  readonly additionalInstructions?: string | undefined;
 }
 
 export interface PublisherWriterOutput {

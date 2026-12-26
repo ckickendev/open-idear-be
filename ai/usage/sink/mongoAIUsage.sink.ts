@@ -32,9 +32,12 @@ export class MongoAIUsageSink implements AILogSink {
         featureId = "unknown";
       }
 
-      // 2. Extract token statistics
-      const inputTokens = entry.tokenUsage?.promptTokens || 0;
-      const outputTokens = entry.tokenUsage?.completionTokens || 0;
+      // 2. Extract token statistics (supports canonical inputTokens/outputTokens and legacy promptTokens/completionTokens)
+      const usage = entry.tokenUsage as
+        | (typeof entry.tokenUsage & { promptTokens?: number; completionTokens?: number })
+        | undefined;
+      const inputTokens = usage?.inputTokens ?? usage?.promptTokens ?? 0;
+      const outputTokens = usage?.outputTokens ?? usage?.completionTokens ?? 0;
       const totalTokens =
         entry.tokenUsage?.totalTokens !== undefined
           ? entry.tokenUsage.totalTokens

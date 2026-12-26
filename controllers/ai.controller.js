@@ -1245,6 +1245,7 @@ class AIController extends Controller {
     // Create immutable initial ArticleVersion with source = ai
     const initialVersion = await ArticleVersion.create({
       articleId: postId,
+      locale: targetLocale,
       version: "1.0",
       markdown: rawMarkdown,
       html: initialHtml,

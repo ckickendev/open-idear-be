@@ -11,6 +11,7 @@
 //  6. End-to-end technical illustration generation flow.
 // =============================================================================
 
+export {};
 require("dotenv").config();
 const Asset = require("../models/asset.schema");
 const { imageGeneratorRegistry } = require("../ai/image/imageGenerator.registry");

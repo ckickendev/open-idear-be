@@ -11,7 +11,7 @@ import mongoose, { Document, Model, Schema, Types } from "mongoose";
 //  - Decoupled from membership and billing (no credit deduction logic).
 // =============================================================================
 
-export interface IAIUsage extends Document {
+export interface IAIUsage extends Omit<Document, "model"> {
   userId?: Types.ObjectId | null;
   featureId: string;
   provider: string;

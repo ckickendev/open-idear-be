@@ -1,6 +1,6 @@
 const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
-const { Post, Like, Series, Category, Tag, Course, PostTranslation, Comment, ArticleVersion, CollectionItem, Media } = require("../models");
+const { Post, Like, Series, Category, Tag, Course, PostTranslation, PostDraft, Comment, ArticleVersion, CollectionItem, Media } = require("../models");
 const { NotFoundException, BadRequestException, ServerException, HttpException } = require("../exceptions");
 const { default: slugify } = require("slugify");
 const { ContentStructureService } = require("../ai/content/contentStructure.service");
@@ -20,6 +20,25 @@ const {
     serializePublicPost,
     serializePublicPostList,
 } = require("../utils/articleContract");
+
+const postDrafts = require("./postDraft.services");
+
+/** Newest publication first. Posts published before `publishedAt` existed have none and follow, by creation date. */
+const NEWEST_PUBLISHED_FIRST = { publishedAt: -1, createdAt: -1 };
+
+/** Whether an article has something to read: text, media, or structured content. */
+function hasReadableContent(source) {
+    if (!source) return false;
+    if (Array.isArray(source.blocks) && source.blocks.length > 0) return true;
+    if (typeof source.markdown === "string" && source.markdown.trim()) return true;
+    const content = typeof source.content === "string" ? source.content : "";
+    return /<(img|video|audio|iframe)\b|data-type="product-card"/i.test(content) || Boolean(stripHtmlToPlainText(content));
+}
+
+/** The address of a published language version must not change, or shared links stop working. */
+function wasEverPublished(translation) {
+    return Boolean(translation && (translation.published || translation.publishedAt));
+}
 
 class PostService extends Service {
     async getAll(status, page = 1, limit = 20) {
@@ -83,7 +102,15 @@ class PostService extends Service {
                 }
             });
 
-            return await this.overlayTranslations(returnPosts, validLocale, false);
+            const localizedPosts = await this.overlayTranslations(returnPosts, validLocale, false);
+            const drafts = await PostDraft.find({
+                _id: { $in: localizedPosts.map((post) => postDrafts.draftId(post._id, validLocale)) },
+            }).select("_id").lean();
+            const draftIds = new Set(drafts.map((draft) => draft._id));
+            return localizedPosts.map((post) => ({
+                ...post,
+                hasUnpublishedChanges: Boolean(post.published) && draftIds.has(postDrafts.draftId(post._id, validLocale)),
+            }));
         } catch (error) {
             console.log('error', error);
             throw new ServerException("error");
@@ -106,7 +133,7 @@ class PostService extends Service {
                 published: true,
                 del_flag: 0,
             })
-                .sort({ createdAt: -1 })
+                .sort(NEWEST_PUBLISHED_FIRST)
                 .populate('category', 'name slug')
                 .populate('tags')
                 .populate('author', PUBLIC_AUTHOR_SELECT)
@@ -837,7 +864,12 @@ class PostService extends Service {
             };
         }
 
-        return post;
+        const draft = await postDrafts.getDraft(postId, post.activeLocale || targetLocale);
+        if (!draft) return { ...post, hasUnpublishedChanges: false };
+        return {
+            ...(await postDrafts.overlayDraft(post, draft)),
+            hasUnpublishedChanges: Boolean(post.published),
+        };
     }
 
     /**
@@ -923,7 +955,7 @@ class PostService extends Service {
             del_flag: 0,
             published: true
         })
-            .sort({ createdAt: -1 })
+            .sort(NEWEST_PUBLISHED_FIRST)
             .limit(8)
             .populate('category', "name slug")
             .populate('author', PUBLIC_AUTHOR_SELECT)
@@ -942,7 +974,93 @@ class PostService extends Service {
         return { categories, posts: serializePublicPostList(localizedPosts) };
     }
 
-    async updatePost(postId, post, locale = "en") {
+    /** Whether readers can see this language version. Posts without translations use the parent's status. */
+    isLive(post, translation, locale) {
+        return translation
+            ? Boolean(translation.published)
+            : Boolean(post.published) && locale === (post.defaultLocale || "en");
+    }
+
+    /** Validated and cleaned article fields, as they are kept in a draft. */
+    async normalizeDraftChanges(post, title) {
+        const changes = {};
+        for (const field of ["title", "text", "markdown", "contentVersion", "blocks"]) {
+            if (post[field] !== undefined) changes[field] = post[field];
+        }
+        if (post.content !== undefined) {
+            changes.content = sanitizeRichContentIfHtml(post.content);
+            if (post.text === undefined) changes.text = stripHtmlToPlainText(changes.content);
+        }
+        if (post.description !== undefined) changes.description = (post.description || "").trim();
+        if (post.background !== undefined) changes.background = post.background || "";
+        if (post.category !== undefined) changes.category = await this.resolveCategoryId(post.category);
+        if (post.tags !== undefined) changes.tags = await this.resolveTagIds(post.tags);
+
+        const heroMeta = normalizeHeroMetadata(post.hero, post.image, title);
+        if (heroMeta.heroObj !== undefined) changes.hero = heroMeta.heroObj;
+        if (heroMeta.clearImage) changes.image = null;
+        else if (heroMeta.mediaObjectId) changes.image = heroMeta.mediaObjectId;
+        if (heroMeta.background !== undefined && post.background === undefined) {
+            changes.background = heroMeta.background;
+        }
+
+        const aiContext = post.aiContext !== undefined ? sanitizeAiContext(post.aiContext) : undefined;
+        if (aiContext !== undefined) changes.aiContext = aiContext;
+        const seo = normalizeSeoMetadata(post.seo, post.description);
+        if (seo !== undefined) changes.seo = seo;
+        return changes;
+    }
+
+    /**
+     * Saves an edit. Nothing readers can see changes here: edits to a live language version
+     * wait in a draft until `publicPost`, and so do the fields a private version shares with a live one.
+     */
+    async updatePost(postId, post, locale = "en", { restoredFrom } = {}) {
+        const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
+        const existingPost = await Post.findById(postId).lean();
+        if (!existingPost) {
+            throw new NotFoundException("Post not found");
+        }
+        const translation = await PostTranslation.findOne({ postId, locale: validLocale }).lean();
+        const isLive = this.isLive(existingPost, translation, validLocale);
+        if (!isLive && !existingPost.published) {
+            return { ...(await this.applyPostUpdate(postId, post, validLocale)), hasUnpublishedChanges: false };
+        }
+
+        const changes = await this.normalizeDraftChanges(post, post.title || translation?.title || existingPost.title);
+        const saved = isLive
+            ? null
+            : await this.applyPostUpdate(postId, post, validLocale, { keepShared: true });
+        const pending = await postDrafts.saveDraft({
+            post: existingPost,
+            translation,
+            locale: validLocale,
+            changes,
+            sharedOnly: !isLive,
+            restoredFrom,
+        });
+        if (saved) return { ...saved, hasUnpublishedChanges: false };
+
+        return {
+            ...existingPost,
+            ...(translation || {}),
+            ...(pending || {}),
+            _id: existingPost._id,
+            activeLocale: validLocale,
+            hasUnpublishedChanges: Boolean(pending),
+        };
+    }
+
+    /** Drops the unpublished edits of a language version. The live article does not change. */
+    async discardDraft(postId, locale = "en") {
+        await PostDraft.deleteOne({ _id: postDrafts.draftId(postId, locale) });
+    }
+
+    /**
+     * Writes to the article itself, which readers see at once when it is live. Use `updatePost` for edits.
+     * @param {{ keepShared?: boolean }} [options] keepShared: leave the category, tags and cover shared with other languages
+     */
+    async applyPostUpdate(postId, post, locale = "en", { keepShared = false } = {}) {
         const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
 
         const existingPost = await Post.findById(postId);
@@ -958,7 +1076,10 @@ class PostService extends Service {
                 : (existingTranslation?.title || existingPost.title || "");
 
         let slug = existingTranslation?.slug || (validLocale === (existingPost.defaultLocale || "en") ? existingPost.slug : null);
-        if (post.title !== undefined && ((post.title || "").trim() !== (existingTranslation?.title || existingPost.title || "") || !slug)) {
+        const isSlugFrozen = Boolean(slug) && (existingTranslation ? wasEverPublished(existingTranslation) : Boolean(existingPost.published));
+        if (isSlugFrozen) {
+            // Keep the published address when the title changes
+        } else if (post.title !== undefined && ((post.title || "").trim() !== (existingTranslation?.title || existingPost.title || "") || !slug)) {
             slug = await this.generateUniqueSlug(fallbackTitle || "Untitled", postId, validLocale);
         } else if (!slug) {
             slug = await this.generateUniqueSlug(fallbackTitle || "Untitled", postId, validLocale);
@@ -1027,6 +1148,12 @@ class PostService extends Service {
         if (post.seo !== undefined) {
             const normalizedSeo = normalizeSeoMetadata(post.seo, post.description);
             if (normalizedSeo !== undefined) updateObj.seo = normalizedSeo;
+        } else if (updateObj.description !== undefined && updateObj.description !== (existingTranslation?.description || "")) {
+            // Search engines read seo.metaDescription first, so it must follow the description
+            const currentSeo = existingTranslation?.seo?.toObject ? existingTranslation.seo.toObject() : existingTranslation?.seo;
+            if (currentSeo?.metaDescription) {
+                updateObj.seo = { ...currentSeo, metaDescription: updateObj.description.slice(0, 320) };
+            }
         }
 
         // Preserve authoritative rich HTML: never rebuild blocks from lossy regex markdown over edited HTML.
@@ -1069,13 +1196,15 @@ class PostService extends Service {
         const parentSet = {};
 
         // Shared taxonomy & cover fields
-        if (post.category !== undefined) {
+        if (post.category !== undefined && !keepShared) {
             parentSet.category = await this.resolveCategoryId(post.category);
         }
-        if (post.tags !== undefined) {
+        if (post.tags !== undefined && !keepShared) {
             parentSet.tags = await this.resolveTagIds(post.tags);
         }
-        if (heroMeta.clearImage) {
+        if (keepShared) {
+            // They wait in the draft until this language version is published
+        } else if (heroMeta.clearImage) {
             parentSet.image = null;
             if (heroMeta.heroObj !== undefined) {
                 parentSet.hero = heroMeta.heroObj;
@@ -1100,11 +1229,11 @@ class PostService extends Service {
             if (updateObj.readtime !== undefined) parentSet.readtime = updateObj.readtime;
             if (slug) parentSet.slug = slug;
             if (updateObj.description !== undefined) parentSet.description = updateObj.description;
-            if (updateObj.background !== undefined) parentSet.background = updateObj.background;
+            if (updateObj.background !== undefined && !keepShared) parentSet.background = updateObj.background;
             if (updateObj.markdown !== undefined) parentSet.markdown = updateObj.markdown;
             if (updateObj.contentVersion !== undefined) parentSet.contentVersion = updateObj.contentVersion;
             if (updateObj.blocks !== undefined) parentSet.blocks = updateObj.blocks;
-            if (updateObj.hero !== undefined) parentSet.hero = updateObj.hero;
+            if (updateObj.hero !== undefined && !keepShared) parentSet.hero = updateObj.hero;
             if (updateObj.aiContext !== undefined) parentSet.aiContext = updateObj.aiContext;
             if (updateObj.seo !== undefined) parentSet.seo = updateObj.seo;
         }
@@ -1139,12 +1268,43 @@ class PostService extends Service {
         return resultObj;
     }
 
+    /** True when no language version was ever published. Older published posts keep using createdAt. */
+    async isFirstPublication(post) {
+        if (!post || post.publishedAt || post.published) return false;
+        return (await PostTranslation.countDocuments({
+            postId: post._id,
+            $or: [{ published: true }, { publishedAt: { $ne: null } }],
+        })) === 0;
+    }
+
+    /** A version that is private again needs no separate draft: its waiting edits become the article. */
+    async mergeDraftsOfPrivateVersions(postId) {
+        for (const locale of postDrafts.LOCALES) {
+            const draft = await postDrafts.getDraft(postId, locale);
+            if (!draft) continue;
+            const post = await Post.findById(postId).lean();
+            const translation = await PostTranslation.findOne({ postId, locale }).lean();
+            if (this.isLive(post, translation, locale)) continue;
+            await this.updatePost(postId, draft.changes, locale);
+            if (!post.published) await postDrafts.deletePublishedDraft(draft);
+        }
+    }
+
     async updateStatusPost(postId, published, locale = null) {
         const isPub = Boolean(published);
-        const transSet = isPub
-            ? { published: true, publishedAt: new Date() }
-            : { published: false };
+        const transSet = { published: isPub };
         let updatedPost;
+        const scope = locale && ["en", "vi"].includes(locale) ? { postId, locale } : { postId };
+        if (isPub) {
+            if (await this.isFirstPublication(await Post.findById(postId).lean())) {
+                await Post.findByIdAndUpdate(postId, { publishedAt: new Date() });
+            }
+            // Publishing again keeps the first date
+            await PostTranslation.updateMany(
+                { ...scope, publishedAt: null },
+                { $set: { publishedAt: new Date() } }
+            );
+        }
 
         if (locale && ["en", "vi"].includes(locale)) {
             // Update specific translation status
@@ -1170,6 +1330,7 @@ class PostService extends Service {
                 published: isPub,
             }, { returnDocument: "after" });
         }
+        if (!isPub) await this.mergeDraftsOfPrivateVersions(postId);
         memoryCache.invalidate('hot_posts_');
         memoryCache.invalidate('hot_posts_en');
         memoryCache.invalidate('hot_posts_vi');
@@ -1229,9 +1390,33 @@ class PostService extends Service {
     async publicPost(postId, publicInfo, locale = "en") {
         const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
         try {
-            const existingPost = await Post.findById(postId).lean();
-            if (!existingPost) {
+            const storedPost = await Post.findById(postId).lean();
+            if (!storedPost) {
                 throw new NotFoundException("Post not found");
+            }
+            // Check and compare against the article as it will be with its unpublished edits
+            const draft = await postDrafts.getDraft(postId, validLocale);
+            const changes = draft?.changes || {};
+            const existingPost = changes.hero ? { ...storedPost, hero: changes.hero } : storedPost;
+
+            const isDefaultLocale = validLocale === (existingPost.defaultLocale || "en");
+            const storedTranslation = await PostTranslation.findOne({ postId, locale: validLocale }).lean();
+            const existingTranslation = storedTranslation && { ...storedTranslation, ...changes };
+            const source = existingTranslation || (isDefaultLocale ? { ...existingPost, ...changes } : null);
+            if (!source) {
+                throw new BadRequestException("Save this language version before publishing it");
+            }
+            if (!String(source.title || "").trim()) {
+                throw new BadRequestException("A title is required to publish");
+            }
+            if (!hasReadableContent(source)) {
+                throw new BadRequestException("An article without content cannot be published");
+            }
+            const category = publicInfo.category !== undefined
+                ? await this.resolveCategoryId(publicInfo.category)
+                : changes.category !== undefined ? changes.category : existingPost.category;
+            if (!category) {
+                throw new BadRequestException("A category is required to publish");
             }
 
             if (publicInfo.series) {
@@ -1248,7 +1433,8 @@ class PostService extends Service {
             // 1. Prepare translation updates
             const transUpdate = {
                 published: true,
-                publishedAt: new Date(),
+                // Updating a published article keeps its first date
+                publishedAt: existingTranslation?.publishedAt || new Date(),
             };
             if (publicInfo.description !== undefined) {
                 transUpdate.description = (publicInfo.description || "").trim();
@@ -1260,6 +1446,16 @@ class PostService extends Service {
             if (publicInfo.seo !== undefined) {
                 const normalizedSeo = normalizeSeoMetadata(publicInfo.seo, publicInfo.description);
                 if (normalizedSeo !== undefined) transUpdate.seo = normalizedSeo;
+            } else if (
+                transUpdate.description !== undefined &&
+                existingTranslation?.seo?.metaDescription &&
+                transUpdate.description !== (existingTranslation.description || "")
+            ) {
+                // Search engines read seo.metaDescription first, so it must follow the description
+                transUpdate.seo = {
+                    ...existingTranslation.seo,
+                    metaDescription: transUpdate.description.slice(0, 320),
+                };
             }
 
             // 2. Prepare parent Post updates
@@ -1267,11 +1463,12 @@ class PostService extends Service {
                 published: true,
                 $addToSet: { availableLocales: validLocale },
             };
-            if (publicInfo.description !== undefined) {
+            // The parent holds the default language; other languages keep theirs in the translation
+            if (publicInfo.description !== undefined && isDefaultLocale) {
                 postUpdateFields.description = (publicInfo.description || "").trim();
             }
             if (publicInfo.category !== undefined) {
-                postUpdateFields.category = await this.resolveCategoryId(publicInfo.category);
+                postUpdateFields.category = category;
             }
             if (publicInfo.tags !== undefined) {
                 postUpdateFields.tags = await this.resolveTagIds(publicInfo.tags);
@@ -1280,7 +1477,7 @@ class PostService extends Service {
                 postUpdateFields.background = publicInfo.background;
                 postUpdateFields["hero.background"] = publicInfo.background;
             }
-            if (transUpdate.seo !== undefined && validLocale === (existingPost.defaultLocale || "en")) {
+            if (transUpdate.seo !== undefined && isDefaultLocale) {
                 postUpdateFields.seo = transUpdate.seo;
             }
 
@@ -1331,6 +1528,19 @@ class PostService extends Service {
                 }
             }
 
+            if (await this.isFirstPublication(existingPost)) {
+                postUpdateFields.publishedAt = new Date();
+            }
+
+            const { articleVersionService } = require("./articleVersion.services");
+            if (draft && this.isLive(storedPost, storedTranslation, validLocale)) {
+                // Articles published before updates were recorded may have live text that no version holds
+                await articleVersionService.recordLiveText(postId, validLocale, "Text before an update");
+            }
+
+            // Everything is valid: the waiting edits become the article
+            if (draft) await this.applyPostUpdate(postId, changes, validLocale);
+
             // Upsert PostTranslation (seed baseline fields only if translation didn't exist yet)
             await PostTranslation.findOneAndUpdate(
                 { postId, locale: validLocale },
@@ -1352,10 +1562,15 @@ class PostService extends Service {
 
             // Update parent Post
             const updatedPost = await Post.findByIdAndUpdate(postId, postUpdateFields, { returnDocument: "after" });
+            if (draft) await postDrafts.deletePublishedDraft(draft);
 
             // Ensure ArticleVersion 1.0 snapshot exists for newly published post
-            const { articleVersionService } = require("./articleVersion.services");
             await articleVersionService.ensureInitialVersion(updatedPost, validLocale);
+            const changelog = draft?.restoredFrom ? `Rollback to version ${draft.restoredFrom}` : "Published update";
+            await articleVersionService.recordLiveText(postId, validLocale, changelog).catch((error) => {
+                // The article is already public: a missing history entry must not be reported as a failed publish
+                console.error("Could not add the published text to the version history:", error);
+            });
 
             memoryCache.invalidate('hot_posts_');
             memoryCache.invalidate(`hot_posts_${validLocale}`);
@@ -1669,7 +1884,7 @@ class PostService extends Service {
 
             if (features === 'all' || !features) {
                 const posts = await Post.find({ _id: { $in: allowedPostIds }, del_flag: 0, published: true })
-                    .sort({ createdAt: -1 })
+                    .sort(NEWEST_PUBLISHED_FIRST)
                     .limit(8)
                     .populate('category', "name slug")
                     .populate('author', PUBLIC_AUTHOR_SELECT)
@@ -1685,7 +1900,7 @@ class PostService extends Service {
                 published: true,
                 category: category ? category._id : null
             })
-                .sort({ createdAt: -1 })
+                .sort(NEWEST_PUBLISHED_FIRST)
                 .limit(8)
                 .populate('category', "name slug")
                 .populate('author', PUBLIC_AUTHOR_SELECT)
@@ -1712,7 +1927,7 @@ class PostService extends Service {
             };
 
             const posts = await Post.find(query)
-                .sort({ createdAt: -1 })
+                .sort(NEWEST_PUBLISHED_FIRST)
                 .skip((page - 1) * limit)
                 .limit(parseInt(limit))
                 .populate('category', "name slug")
@@ -1890,7 +2105,7 @@ class PostService extends Service {
                     .limit(5)
                     .populate('author', 'name username avatar')
                     .populate('image', 'url')
-                    .select('title slug author image hero background readtime createdAt')
+                    .select('title slug author image hero background readtime createdAt publishedAt')
                     .lean(),
 
                 // 📚 Latest Posts: most recently published
@@ -1899,11 +2114,11 @@ class PostService extends Service {
                     published: true,
                     del_flag: 0
                 })
-                    .sort({ createdAt: -1 })
+                    .sort(NEWEST_PUBLISHED_FIRST)
                     .limit(5)
                     .populate('author', 'name username avatar')
                     .populate('image', 'url')
-                    .select('title slug author image hero background readtime createdAt')
+                    .select('title slug author image hero background readtime createdAt publishedAt')
                     .lean(),
 
                 // 🏆 Popular Series: hot series
@@ -2043,6 +2258,7 @@ class PostService extends Service {
             Post.findByIdAndDelete(postId),
             Like.deleteMany({ post: postId }),
             PostTranslation.deleteMany({ postId: postId }),
+            postDrafts.deleteDrafts([postId]),
         ];
 
         if (Comment) deletePromises.push(Comment.deleteMany({ post: postId }));
@@ -2064,6 +2280,7 @@ class PostService extends Service {
             Post.deleteMany({ _id: { $in: postIds } }),
             Like.deleteMany({ post: { $in: postIds } }),
             PostTranslation.deleteMany({ postId: { $in: postIds } }),
+            postDrafts.deleteDrafts(postIds),
         ];
 
         if (Comment) deletePromises.push(Comment.deleteMany({ post: { $in: postIds } }));

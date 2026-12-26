@@ -13,14 +13,14 @@
 // =============================================================================
 
 export interface SearchQueryContext {
-  query?: string;
-  searchQuery?: string;
-  imagePrompt?: string;
-  heading?: string;
-  articleTitle?: string;
-  sectionContent?: string;
-  visualType?: string;
-  visualSuggestionId?: string;
+  query?: string | undefined;
+  searchQuery?: string | undefined;
+  imagePrompt?: string | undefined;
+  heading?: string | undefined;
+  articleTitle?: string | undefined;
+  sectionContent?: string | undefined;
+  visualType?: string | undefined;
+  visualSuggestionId?: string | undefined;
 }
 
 /**

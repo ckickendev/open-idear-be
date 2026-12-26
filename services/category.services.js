@@ -73,7 +73,7 @@ class CategoryService extends Service {
         })
             .skip((page - 1) * 6)
             .limit(6)
-            .sort({ createdAt: -1 })
+            .sort({ publishedAt: -1, createdAt: -1 })
             .populate('category', "name")
             .populate('author', PUBLIC_AUTHOR_SELECT)
             .populate('image', 'url description');
@@ -102,7 +102,7 @@ class CategoryService extends Service {
             published: true,
         })
             .limit(number)
-            .sort({ createdAt: -1 })
+            .sort({ publishedAt: -1, createdAt: -1 })
             .populate('category', "name")
             .populate('author', PUBLIC_AUTHOR_SELECT)
             .populate('image', 'url description');

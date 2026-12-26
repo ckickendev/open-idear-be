@@ -15,6 +15,7 @@
 //  10. AIController: import route registration
 // =============================================================================
 
+export {};
 require("dotenv").config();
 const Asset = require("../models/asset.schema");
 const { ImageSearchService, MockTechnicalStockProvider, AssetLibraryProvider } = require("../services/imageSearch.service");

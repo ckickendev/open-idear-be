@@ -27,6 +27,7 @@ const mongoose = require("mongoose");
 const {
   Post,
   PostTranslation,
+  PostDraft,
   ArticleVersion,
   Category,
   Tag,
@@ -679,9 +680,13 @@ async function runTests() {
           content: "<p>Approved content</p>",
           markdown: "Approved content",
           text: "Approved content",
+          category: new mongoose.Types.ObjectId(),
           readtime: 1,
         })
       );
+      stub(PostTranslation, "findOne", () => makeQuery(null));
+      stub(PostDraft, "findById", () => makeQuery(null));
+      stub(PostTranslation, "countDocuments", async () => 0);
 
       let rejectedUnsafe = false;
       try {
@@ -702,6 +707,7 @@ async function runTests() {
         published: update.published,
         ...(update || {}),
       }));
+      stub(articleVersionService, "recordLiveText", async () => null);
       stub(articleVersionService, "ensureInitialVersion", async () => ({ version: "1.0" }));
 
       const pubRes = await postService.publicPost(

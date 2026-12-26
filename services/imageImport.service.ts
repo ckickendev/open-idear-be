@@ -17,7 +17,7 @@
 import crypto from "crypto";
 import { URL as NodeURL } from "url";
 import mongoose from "mongoose";
-import cloudinary from "../utils/cloudinary";
+const cloudinary = require("../utils/cloudinary");
 
 const Asset = require("../models/asset.schema");
 

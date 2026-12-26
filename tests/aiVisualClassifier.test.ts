@@ -17,6 +17,7 @@
 //  6. AIController route registration.
 // =============================================================================
 
+export {};
 require("dotenv").config();
 const { visualClassifierService } = require("../ai/visual-intelligence/visualClassifier.service");
 const { batchVisualService } = require("../services/batchVisual.service");

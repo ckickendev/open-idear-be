@@ -8,7 +8,7 @@
 //  - Synthesizes topic clusters, coverage metrics, and gap recommendations.
 // =============================================================================
 
-import { Post } from "../../models";
+const { Post } = require("../../models");
 import type {
   ContentIntelligence,
   ContentCluster,

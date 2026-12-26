@@ -1,21 +1,21 @@
 import mongoose from "mongoose";
 import { PublisherImageAgent } from "../agent/publisher/publisherImage.agent";
-import cloudinary from "../../utils/cloudinary";
+const cloudinary = require("../../utils/cloudinary");
 import { imageSearchService } from "../../services/imageSearch.service";
 import { ImageGenerationUnavailableError } from "../image/imageGenerationUnavailable.error";
 const MediaModel = require("../../models/media.schema");
 
 export interface CoverImageResult {
-  _id?: string;
+  _id?: string | undefined;
   url: string;
   alt: string;
   prompt: string;
   width: number;
   height: number;
   createdByAI: boolean;
-  source?: string;
-  author?: string;
-  attributionUrl?: string;
+  source?: string | undefined;
+  author?: string | undefined;
+  attributionUrl?: string | undefined;
 }
 
 export class PublisherCoverImageService {
@@ -33,10 +33,10 @@ export class PublisherCoverImageService {
   public async generateAndSaveCoverImage(
     params: {
       title: string;
-      keywords?: string[];
-      customPrompt?: string;
-      userId?: string;
-      source?: "internet" | "ai";
+      keywords?: string[] | undefined;
+      customPrompt?: string | undefined;
+      userId?: string | undefined;
+      source?: "internet" | "ai" | undefined;
     },
     signal?: AbortSignal
   ): Promise<CoverImageResult> {
@@ -103,7 +103,6 @@ export class PublisherCoverImageService {
 
     // 3. Upload to Cloudinary if credentials configured, otherwise use high-availability CDN URL
     let cdnUrl = rawImageUrl;
-    let cloudinaryPublicId = "";
 
     try {
       if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) {
@@ -118,7 +117,7 @@ export class PublisherCoverImageService {
               height: 630,
               crop: "fill",
             },
-            (error, result) => {
+            (error: any, result: any) => {
               if (error) reject(error);
               else resolve(result);
             }
@@ -126,7 +125,6 @@ export class PublisherCoverImageService {
         });
         if (uploadRes?.secure_url) {
           cdnUrl = uploadRes.secure_url;
-          cloudinaryPublicId = uploadRes.public_id || "";
         }
       }
     } catch (err: any) {

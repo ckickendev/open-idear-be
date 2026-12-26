@@ -13,12 +13,12 @@
 // =============================================================================
 
 require("dotenv").config();
-import mongoose, { Types } from "mongoose";
-import { Post, ArticleVersion } from "../models";
-import {
+import mongoose from "mongoose";
+const { Post, ArticleVersion } = require("../models");
+const {
   articleVersionService,
   ArticleVersionService,
-} from "../services/articleVersion.services";
+} = require("../services/articleVersion.services");
 const ArticleController = require("../controllers/article.controller");
 
 function assert(condition: boolean, message: string): void {
@@ -130,7 +130,7 @@ async function runTests() {
           content: "<p>Version 1 content</p>",
           text: "Version 1 content",
           author: testAuthorId,
-          published: true,
+          published: false, // A live article is restored into a draft: see publishRules.test.js
           contentVersion: "html-v1",
         });
         testPostId = testPost._id;

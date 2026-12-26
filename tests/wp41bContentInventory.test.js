@@ -26,7 +26,7 @@ require("ts-node/register");
 const assert = require("assert");
 const mongoose = require("mongoose");
 
-const { Post } = require("../models");
+const { Post, PostDraft } = require("../models");
 const postService = require("../services/post.services");
 const {
   contentInventoryService,
@@ -380,6 +380,7 @@ async function run() {
       assert.deepStrictEqual(emptyLatest, []);
 
       latestCalls.length = 0;
+      PostDraft.find = () => ({ select: () => ({ lean: async () => [] }) });
       await postService.getPostByUser(userA.toString(), "en");
       assert.deepStrictEqual(latestCalls[0].filter, { author: userA.toString(), del_flag: 0 });
     });

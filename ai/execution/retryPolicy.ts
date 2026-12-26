@@ -42,35 +42,35 @@ export interface ClassifiedAIError {
   readonly retryable: boolean;
   readonly failoverEligible: boolean;
   readonly selfHealEligible: boolean;
-  readonly retryAfterMs?: number;
-  readonly statusCode?: number;
+  readonly retryAfterMs?: number | undefined;
+  readonly statusCode?: number | undefined;
   readonly reason: string;
 }
 
 export interface RetryPolicyConfig {
-  readonly maxAttempts?: number;
-  readonly initialDelayMs?: number;
-  readonly maxDelayMs?: number;
-  readonly backoffMultiplier?: number;
-  readonly jitterRatio?: number;
-  readonly maxTotalDurationMs?: number;
-  readonly attemptTimeoutMs?: number;
-  readonly signal?: AbortSignal;
-  readonly metadata?: RetryObservabilityMetadata;
+  readonly maxAttempts?: number | undefined;
+  readonly initialDelayMs?: number | undefined;
+  readonly maxDelayMs?: number | undefined;
+  readonly backoffMultiplier?: number | undefined;
+  readonly jitterRatio?: number | undefined;
+  readonly maxTotalDurationMs?: number | undefined;
+  readonly attemptTimeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly metadata?: RetryObservabilityMetadata | undefined;
   readonly concurrency?: {
     readonly userId?: string | undefined;
     readonly workload?: AIConcurrencyWorkload | undefined;
     readonly limiter?: AIConcurrencyLimiter | undefined;
     readonly skip?: boolean | undefined;
-  };
+  } | undefined;
 }
 
 export interface RetryObservabilityMetadata {
-  readonly executionId?: string;
-  readonly featureId?: string;
-  readonly provider?: string;
-  readonly model?: string;
-  readonly operation?: string;
+  readonly executionId?: string | undefined;
+  readonly featureId?: string | undefined;
+  readonly provider?: string | undefined;
+  readonly model?: string | undefined;
+  readonly operation?: string | undefined;
 }
 
 export interface RetryExecutionResult<T> {
@@ -472,7 +472,7 @@ export function computeBackoffDelayMs(
     maxDelayMs: number;
     backoffMultiplier: number;
     jitterRatio: number;
-    retryAfterMs?: number;
+    retryAfterMs?: number | undefined;
   }
 ): number {
   const { initialDelayMs, maxDelayMs, backoffMultiplier, jitterRatio, retryAfterMs } = options;
@@ -522,9 +522,9 @@ function logRetryEvent(event: {
   status: "retrying" | "succeeded" | "failed" | "failover";
   attempt: number;
   maxAttempts: number;
-  reason?: string;
-  delayMs?: number;
-  metadata?: RetryObservabilityMetadata;
+  reason?: string | undefined;
+  delayMs?: number | undefined;
+  metadata?: RetryObservabilityMetadata | undefined;
 }): void {
   const payload = {
     executionId: event.metadata?.executionId || undefined,
@@ -735,14 +735,14 @@ export async function executeWithRetryPolicy<T>(
 export async function executeProviderWithPolicy<T>(
   fn: (ctx: { attempt: number; signal: AbortSignal }) => Promise<T>,
   options: {
-    maxAttempts?: number;
-    attemptTimeoutMs?: number;
-    maxTotalDurationMs?: number;
-    signal?: AbortSignal;
-    userId?: string;
-    workload?: AIConcurrencyWorkload;
-    limiter?: AIConcurrencyLimiter;
-    metadata?: RetryObservabilityMetadata;
+    maxAttempts?: number | undefined;
+    attemptTimeoutMs?: number | undefined;
+    maxTotalDurationMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+    userId?: string | undefined;
+    workload?: AIConcurrencyWorkload | undefined;
+    limiter?: AIConcurrencyLimiter | undefined;
+    metadata?: RetryObservabilityMetadata | undefined;
   } = {}
 ): Promise<T> {
   const result = await executeWithRetryPolicy(fn, {

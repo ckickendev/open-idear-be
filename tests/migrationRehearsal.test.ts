@@ -13,8 +13,8 @@
 // =============================================================================
 
 import { Types } from "mongoose";
-import { Post, PostTranslation } from "../models";
-import { detectLanguage } from "../scripts/migratePostTranslations";
+const { Post, PostTranslation } = require("../models");
+const { detectLanguage } = require("../scripts/migratePostTranslations");
 
 console.log("\n==================================================================");
 console.log("  OPENIDEAR — SPRINT 6: MIGRATION REHEARSAL & RECONCILIATION SUITE");

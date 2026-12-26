@@ -12,9 +12,10 @@
 //  7. User reading stats aggregation (articles completed, hours read, streak architecture).
 // =============================================================================
 
+export {};
 require("dotenv").config();
-import { readingProgressSchema } from "../models/readingProgress.schema";
-import { ReadingProgressService } from "../services/readingProgress.services";
+const { readingProgressSchema } = require("../models/readingProgress.schema");
+const { ReadingProgressService } = require("../services/readingProgress.services");
 const ReadingProgressController = require("../controllers/readingProgress.controller");
 
 function assert(condition: boolean, message: string): void {

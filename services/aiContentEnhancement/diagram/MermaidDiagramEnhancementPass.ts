@@ -47,7 +47,6 @@ export class MermaidDiagramEnhancementPass {
 
   public async execute(context: PipelineContext): Promise<EnhancementPassResult> {
     const warnings: string[] = [];
-    const insertedDiagrams: MermaidDiagram[] = [];
     const skippedDiagrams: DiagramSuggestion[] = [];
 
     // Step 0: Check if diagram pass is enabled

@@ -27,6 +27,7 @@ const {
   User,
   Post,
   PostTranslation,
+  PostDraft,
   ArticleVersion,
   Category,
   Tag,
@@ -468,6 +469,7 @@ async function run() {
       })
     );
 
+    patch(PostDraft, "findById", () => ({ lean: async () => null }));
     patch(PostTranslation, "create", async (data) => {
       const _id = data._id || new mongoose.Types.ObjectId();
       const doc = { ...data, _id, createdAt: new Date(), updatedAt: new Date() };
@@ -527,6 +529,7 @@ async function run() {
         return cloneDoc(matching[0] || null);
       })
     );
+    patch(require("../services/articleVersion.services").articleVersionService, "recordLiveText", async () => null);
     patch(ArticleVersion, "create", async (data) => {
       const _id = new mongoose.Types.ObjectId();
       const doc = { ...data, _id, versionNumber: versions.size + 1, createdAt: new Date() };

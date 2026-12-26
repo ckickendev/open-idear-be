@@ -14,8 +14,8 @@ import { DiagramPlanSchema, type DiagramPlan, type DiagramSuggestion } from "../
 interface PlannerInput {
   title: string;
   markdownContent: string;
-  userId?: string;
-  maxDiagrams?: number;
+  userId?: string | undefined;
+  maxDiagrams?: number | undefined;
 }
 
 const TECHNICAL_KEYWORDS = [

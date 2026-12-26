@@ -268,16 +268,16 @@ async function runTests() {
     assert(asset !== null, "Asset must be returned");
     const events = imageGenerationService.getTelemetryEvents();
 
-    const started = events.find((e) => e.event === "image_generation_started");
+    const started = events.find((e: any) => e.event === "image_generation_started");
     assert(started !== undefined, "Must record image_generation_started");
     assert(started?.userId === userId, "Started event must record userId");
 
-    const completed = events.find((e) => e.event === "image_generation_completed");
+    const completed = events.find((e: any) => e.event === "image_generation_completed");
     assert(completed !== undefined, "Must record image_generation_completed");
     assert(typeof completed?.latency === "number", "Completed event must record latency");
     assert(completed?.assetId !== undefined, "Completed event must record assetId");
 
-    const regenerated = events.find((e) => e.event === "image_generation_regenerated");
+    const regenerated = events.find((e: any) => e.event === "image_generation_regenerated");
     assert(regenerated !== undefined, "Must record image_generation_regenerated when force=true");
   });
 

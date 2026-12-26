@@ -6,7 +6,7 @@ require("ts-node/register");
 const assert = require("assert");
 const { normalizeHeroMetadata, coverFromHero } = require("../utils/articleContract");
 const { downloadCandidates } = require("../services/imageImport.service");
-const { Post, PostTranslation, Media } = require("../models");
+const { Post, PostTranslation, PostDraft, Media } = require("../models");
 const postService = require("../services/post.services");
 const { articleVersionService } = require("../services/articleVersion.services");
 
@@ -21,11 +21,14 @@ async function publish(image, { post = {}, heroSrc = OLD } = {}) {
   const lean = (value) => ({ lean: async () => value, select: () => ({ lean: async () => value }) });
   let saved;
   let savedTranslation;
-  Post.findById = () => lean({ _id: POST, title: "T", hero, ...post });
+  Post.findById = () => lean({ _id: POST, title: "T", content: "<p>Text</p>", category: MEDIA, published: true, hero, ...post });
+  PostTranslation.findOne = () => lean(null);
+  PostDraft.findById = () => lean(null);
   PostTranslation.findOneAndUpdate = async (_q, update) => { savedTranslation = update.$set; };
   Post.findByIdAndUpdate = async (_id, update) => { saved = update; return {}; };
   Media.findById = () => Object.assign(Promise.resolve({ url: OLD }), lean({ url: OLD }));
   articleVersionService.ensureInitialVersion = async () => {};
+  articleVersionService.recordLiveText = async () => {};
   await postService.publicPost(POST, { image }, "en");
   return { saved, savedTranslation };
 }

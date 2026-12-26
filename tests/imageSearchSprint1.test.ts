@@ -14,6 +14,7 @@
 //  9. Existing AI image generation compatibility (intact workflows)
 // =============================================================================
 
+export {};
 require("dotenv").config();
 const { UnsplashProvider } = require("../services/imageSearch/unsplash.provider");
 const { MockTechnicalStockProvider, ImageSearchService } = require("../services/imageSearch.service");

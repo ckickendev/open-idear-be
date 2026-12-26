@@ -123,9 +123,9 @@ class GlobalSearchService extends Service {
       transFilter.$or = [{ title: regex }, { description: regex }];
     }
 
-    let postSort = { createdAt: -1 };
+    let postSort = { publishedAt: -1, createdAt: -1 };
     if (validSort === "popular") postSort = { views: -1, likes: -1 };
-    else if (validSort === "newest") postSort = { createdAt: -1 };
+    else if (validSort === "newest") postSort = { publishedAt: -1, createdAt: -1 };
 
     // ── Execute Parallel Search Tasks ───────────────────────────────────────
     // 1. Total counts for both entities (for tab counters)
@@ -251,7 +251,7 @@ class GlobalSearchService extends Service {
           locale: validLocale,
           views: p.views || 0,
           likes: p.likes || 0,
-          createdAt: p.createdAt,
+          createdAt: p.publishedAt || p.createdAt,
         };
       });
     })();

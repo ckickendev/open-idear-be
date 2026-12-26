@@ -27,7 +27,7 @@ export class AzureVisionProvider implements ImageAIProvider {
             "Content-Type": "application/json",
             "Ocp-Apim-Subscription-Key": this.apiKey,
           },
-          signal: options?.signal,
+          ...(options?.signal ? { signal: options.signal } : {}),
         }
       );
 

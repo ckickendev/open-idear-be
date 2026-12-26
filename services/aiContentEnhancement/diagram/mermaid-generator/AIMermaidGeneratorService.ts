@@ -16,7 +16,7 @@ interface GeneratorInput {
   sectionContent: string;
   selectedDiagramType: string;
   articleContext: string;
-  userId?: string;
+  userId?: string | undefined;
 }
 
 const DIRECTIVE_MAP: Record<string, string> = {

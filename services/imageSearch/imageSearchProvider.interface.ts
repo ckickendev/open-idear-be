@@ -86,19 +86,20 @@ export type NormalizedImageResult = ImageSearchResult;
  */
 export interface ImageSearchInput {
   query: string;
-  page?: number;
-  limit?: number;
-  orientation?: ImageOrientation;
-  userId?: string;
-  visualSuggestionId?: string;
+  page?: number | undefined;
+  limit?: number | undefined;
+  orientation?: ImageOrientation | undefined;
+  userId?: string | undefined;
+  visualSuggestionId?: string | undefined;
   context?: {
-    articleTitle?: string;
-    heading?: string;
-    sectionContent?: string;
-    visualType?: string;
-    imagePrompt?: string;
-    searchQuery?: string;
-  };
+    articleTitle?: string | undefined;
+    heading?: string | undefined;
+    sectionContent?: string | undefined;
+    visualType?: string | undefined;
+    imagePrompt?: string | undefined;
+    searchQuery?: string | undefined;
+    previouslySelectedUrls?: string[] | undefined;
+  } | undefined;
 }
 
 /**
@@ -118,10 +119,10 @@ export interface ImageSearchProvider {
    */
   searchImages(input: {
     query: string;
-    page?: number;
-    limit?: number;
-    orientation?: ImageOrientation;
-    userId?: string;
+    page?: number | undefined;
+    limit?: number | undefined;
+    orientation?: ImageOrientation | undefined;
+    userId?: string | undefined;
   }): Promise<ImageSearchResult[]>;
 
   /**

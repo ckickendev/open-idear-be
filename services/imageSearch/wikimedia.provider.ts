@@ -150,10 +150,10 @@ export class WikimediaProvider implements ImageSearchProvider {
 
   async searchImages(input: {
     query: string;
-    page?: number;
-    limit?: number;
-    orientation?: ImageOrientation;
-    userId?: string;
+    page?: number | undefined;
+    limit?: number | undefined;
+    orientation?: ImageOrientation | undefined;
+    userId?: string | undefined;
   }): Promise<ImageSearchResult[]> {
     const { query, limit = 12, page = 1 } = input;
     if (!query || !query.trim()) return [];

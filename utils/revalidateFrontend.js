@@ -62,14 +62,11 @@ function scheduleRevalidation(model, delayMs = COALESCE_WINDOW_MS) {
   pendingTimers.set(model, timer);
 }
 
-/**
- * Route middleware: refreshes `model` pages after a successful response.
- * A handler can set `res.locals.skipRevalidation = true` when nothing public changed.
- */
+/** Route middleware: refreshes `model` pages after a successful response. */
 function revalidateOnSuccess(model) {
   return function revalidateFrontendPages(req, res, next) {
     res.on("finish", () => {
-      if (res.statusCode >= 200 && res.statusCode < 300 && !res.locals.skipRevalidation) {
+      if (res.statusCode >= 200 && res.statusCode < 300) {
         scheduleRevalidation(model);
       }
     });

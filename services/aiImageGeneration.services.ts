@@ -24,7 +24,7 @@
 import crypto from "crypto";
 import sharp from "sharp";
 import mongoose from "mongoose";
-import cloudinary from "../utils/cloudinary";
+const cloudinary = require("../utils/cloudinary");
 import { aiImageGenerationService, type ImageGenerationRequest } from "../ai/image-generation";
 import { aiConcurrencyLimiter } from "../ai/execution/concurrencyLimiter";
 

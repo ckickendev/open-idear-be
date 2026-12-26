@@ -10,10 +10,11 @@
 //  5. Reorder logic mapping.
 // =============================================================================
 
+export {};
 require("dotenv").config();
-import { collectionSchema } from "../models/collection.schema";
-import { collectionItemSchema } from "../models/collectionItem.schema";
-import { CollectionService } from "../services/collection.services";
+const { collectionSchema } = require("../models/collection.schema");
+const { collectionItemSchema } = require("../models/collectionItem.schema");
+const { CollectionService } = require("../services/collection.services");
 const CollectionController = require("../controllers/collection.controller");
 
 function assert(condition: boolean, message: string): void {

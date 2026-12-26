@@ -1,7 +1,7 @@
 const assert = require("assert");
 const mongoose = require("mongoose");
 const postService = require("../services/post.services");
-const { Post, Like, Comment, PostTranslation, ArticleVersion, CollectionItem } = require("../models");
+const { Post, Like, Comment, PostTranslation, PostDraft, ArticleVersion, CollectionItem } = require("../models");
 
 console.log("==================================================================");
 console.log("  OPENIDEAR — POST MANAGEMENT: DELETE POST FOREVER UNIT TESTS");
@@ -86,6 +86,13 @@ async function runDeletePostForeverTests() {
     return { deletedCount: 0 };
   };
 
+  let deletedDraftIds = [];
+  const origPostDraftDeleteMany = PostDraft.deleteMany;
+  PostDraft.deleteMany = async (filter) => {
+    deletedDraftIds = filter._id.$in;
+    return { deletedCount: 1 };
+  };
+
   try {
     // ── Test 1: Successful Permanent Deletion and Cascade Cleanup ──────────
     const result = await postService.deletePostForever(postId.toString());
@@ -95,6 +102,7 @@ async function runDeletePostForeverTests() {
     assert.strictEqual(likesDeleted, true, "Associated likes must be deleted");
     assert.strictEqual(commentsDeleted, true, "Associated comments must be deleted");
     assert.strictEqual(translationsDeleted, true, "Associated translations must be deleted");
+    assert.deepStrictEqual(deletedDraftIds, [`${postId}:en`, `${postId}:vi`], "Unpublished edits must be deleted");
     assert.strictEqual(versionsDeleted, true, "Associated article versions must be deleted");
     assert.strictEqual(collectionItemsDeleted, true, "Associated collection items must be deleted");
     console.log("✓ Test 1: deletePostForever successfully permanently deletes post and cascades cleanup");
@@ -114,6 +122,7 @@ async function runDeletePostForeverTests() {
     console.log("  Delete Post Forever Unit Tests: 2 passed, 0 failed.");
     console.log("==================================================================");
   } finally {
+    PostDraft.deleteMany = origPostDraftDeleteMany;
     Post.findById = origPostFindById;
     Post.findByIdAndDelete = origPostFindByIdAndDelete;
     Like.deleteMany = origLikeDeleteMany;

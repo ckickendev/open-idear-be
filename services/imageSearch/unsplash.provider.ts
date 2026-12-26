@@ -60,10 +60,10 @@ export class UnsplashProvider implements ImageSearchProvider {
    */
   async searchImages(input: {
     query: string;
-    page?: number;
-    limit?: number;
-    orientation?: ImageOrientation;
-    userId?: string;
+    page?: number | undefined;
+    limit?: number | undefined;
+    orientation?: ImageOrientation | undefined;
+    userId?: string | undefined;
   }): Promise<ImageSearchResult[]> {
     const apiKey = process.env.UNSPLASH_ACCESS_KEY;
     if (!apiKey) {

@@ -235,12 +235,6 @@ export class VisualClassifierService {
         `${headingLower} ${contentLower}`
       );
 
-    const isIntroOrHero =
-      detectedLevel === 1 ||
-      /^(introduction|intro|overview|background|getting started|giới thiệu|tổng quan)$/i.test(
-        cleanHeading
-      );
-
     // ── 2. Evaluate Active Visual Rules ───────────────────────────────────────
     let bestMatch: {
       type: VisualType;

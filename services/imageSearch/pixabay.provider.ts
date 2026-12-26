@@ -44,11 +44,11 @@ export class PixabayProvider implements ImageSearchProvider {
 
   async searchImages(input: {
     query: string;
-    page?: number;
-    limit?: number;
-    orientation?: ImageOrientation;
-    userId?: string;
-    visualType?: string;
+    page?: number | undefined;
+    limit?: number | undefined;
+    orientation?: ImageOrientation | undefined;
+    userId?: string | undefined;
+    visualType?: string | undefined;
   }): Promise<ImageSearchResult[]> {
     const apiKey = process.env.PIXABAY_API_KEY;
     if (!apiKey) return [];

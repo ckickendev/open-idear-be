@@ -18,6 +18,7 @@
 //  7. Quality metrics arithmetic calculation.
 // =============================================================================
 
+export {};
 require("dotenv").config();
 const {
   visualClassifierService,

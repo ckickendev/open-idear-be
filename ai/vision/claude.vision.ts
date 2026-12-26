@@ -20,12 +20,18 @@ export class ClaudeVisionProvider implements ImageAIProvider {
       const imageResponse = await axios.get(imageUrl, {
         responseType: "arraybuffer",
         timeout: 15000,
-        signal: options?.signal,
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
 
       const buffer = Buffer.from(imageResponse.data, "binary");
       const base64Data = buffer.toString("base64");
-      let mediaType = imageResponse.headers["content-type"] || "image/jpeg";
+      const rawContentType = imageResponse.headers["content-type"];
+      let mediaType =
+        (typeof rawContentType === "string"
+          ? rawContentType
+          : Array.isArray(rawContentType)
+            ? rawContentType[0]
+            : "") || "image/jpeg";
       
       // Anthropic API supports: image/jpeg, image/png, image/gif, image/webp
       if (mediaType === "image/svg+xml") {
@@ -65,7 +71,7 @@ export class ClaudeVisionProvider implements ImageAIProvider {
             "x-api-key": this.apiKey,
             "anthropic-version": "2023-06-01"
           },
-          signal: options?.signal,
+          ...(options?.signal ? { signal: options.signal } : {}),
         }
       );
 

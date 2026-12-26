@@ -27,7 +27,7 @@ export class MarkdownDiagramEnhancerService {
   public enhance(
     markdown: string,
     diagrams: MermaidDiagram[],
-    options: DiagramEnhancementOptions = {}
+    _options: DiagramEnhancementOptions = {}
   ): DiagramEnhancementOutput {
     if (!markdown || typeof markdown !== "string") {
       return {
