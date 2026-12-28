@@ -162,9 +162,10 @@ async function runTests() {
   });
 
   await test("Create, update and publish use the article language, not the interface language", async () => {
-    const { postService, userService } = require("../services");
+    const { postService, postReviewService, userService } = require("../services");
+    const submit = postReviewService.submit;
     const saved = {
-      addPost: postService.addPost, updatePost: postService.updatePost, publicPost: postService.publicPost,
+      addPost: postService.addPost, updatePost: postService.updatePost,
       getPostById: postService.getPostById, findUserById: userService.findUserById,
     };
     const used: Record<string, string> = {};
@@ -172,7 +173,7 @@ async function runTests() {
     postService.getPostById = async () => ({ _id: "p1", author: "u1" });
     postService.addPost = async (_post: any, locale: string) => { used.create = locale; return { _id: "p1" }; };
     postService.updatePost = async (_id: any, _post: any, locale: string) => { used.update = locale; return {}; };
-    postService.publicPost = async (_id: any, _info: any, locale: string) => { used.publish = locale; return {}; };
+    postReviewService.submit = async (_id: any, _info: any, locale: string) => { used.publish = locale; return {}; };
     try {
       const controller = new PostController();
       const call = async (name: string, body: any) => {
@@ -186,6 +187,7 @@ async function runTests() {
     } finally {
       const { findUserById, ...posts } = saved;
       Object.assign(postService, posts);
+      postReviewService.submit = submit;
       userService.findUserById = findUserById;
     }
   });

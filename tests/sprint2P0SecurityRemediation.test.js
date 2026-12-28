@@ -29,6 +29,7 @@ const {
   Post,
   PostTranslation,
   PostDraft,
+  PostReview,
   ArticleVersion,
   User,
   Category,
@@ -687,6 +688,8 @@ async function runTests() {
     });
   });
 
+  patch(PostReview, "find", () => makeQuery([], {}));
+  patch(PostReview, "findById", () => makeQuery([], {}, { single: true }));
   patch(PostDraft, "find", () => makeQuery([], {}));
   patch(PostDraft, "findById", () => makeQuery([], {}, { single: true }));
   patch(PostTranslation, "find", (filter = {}, proj = null) => {

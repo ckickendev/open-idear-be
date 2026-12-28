@@ -41,6 +41,7 @@ const { VisualAnalytics } = require("./visualAnalytics.schema");
 const { AICredential } = require("./aiCredential.schema");
 const PostTranslation = require("./postTranslation.schema");
 const PostDraft = require("./postDraft.schema");
+const PostReview = require("./postReview.schema");
 const ConnectorKey = require("./connectorKey.schema");
 const WritingStyle = require("./writingStyle.schema");
 const ShopCategory = require("./shopCategory.schema");
@@ -101,6 +102,7 @@ module.exports = {
   VisualAnalytics,
   PostTranslation,
   PostDraft,
+  PostReview,
   ShopCategory,
   ShopProduct,
   ShopOrder,

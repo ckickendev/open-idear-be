@@ -14,7 +14,7 @@ const bcrypt = require("bcrypt");
 const mongoose = require("mongoose");
 
 const { User, Notification, Sub, Media, Comment } = require("../models");
-const { postService, courseCategoryService } = require("../services");
+const { postService, postReviewService, courseCategoryService } = require("../services");
 const controllers = require("../controllers");
 
 const id = () => new mongoose.Types.ObjectId();
@@ -68,7 +68,8 @@ test("Course categories: members get 403, admins can write", async () => {
 
 test("Notifications and subs need a login and return only the caller's own", async () => {
   let filter;
-  Notification.find = (f) => ((filter = f), { sort: async () => [] });
+  Notification.find = (f) => ((filter = f), { sort: () => ({ limit: async () => [] }) });
+  Notification.countDocuments = async (f) => (assert.equal(String(f.user), String(member._id)), 0);
   Sub.find = async (f) => ((filter = f), []);
   for (const path of ["/notification", "/sub"]) {
     filter = null;
@@ -155,7 +156,7 @@ test("Publishing refreshes pages once per burst; saved edits and failures do not
   let post = { author: member._id, published: false, translations: [{ locale: "en", published: false }] };
   postService.getPostById = async () => post;
   postService.updatePost = async () => ({});
-  postService.publicPost = async () => ({});
+  postReviewService.approve = async () => ({ publicPath: "/post/t" });
   const save = (user) => call("PATCH", "/post/update", { user, body: { postId: String(id()), title: "T" } });
 
   assert.equal((await save(member)).status, 200);
@@ -168,9 +169,10 @@ test("Publishing refreshes pages once per burst; saved edits and failures do not
   assert.equal(received.length, 0, "saved edits and rejected requests send nothing");
 
   post = { ...post, author: member._id };
-  await publish();
-  await publish();
-  await publish();
+  const approve = () => call("POST", `/post/reviews/${id()}/approve`, { user: admin, body: { locale: "en", revision: "r" } });
+  assert.equal((await approve()).status, 200);
+  await approve();
+  await approve();
   await wait(3300);
   assert.equal(received.length, 1, "a burst sends one request");
   const [{ url, raw, signature }] = received;
@@ -184,7 +186,7 @@ test("Publishing refreshes pages once per burst; saved edits and failures do not
 (async () => {
   const app = express();
   app.use(express.json());
-  for (const name of ["CourseCategory", "Notification", "Sub", "Media", "User", "Comment", "Post"]) {
+  for (const name of ["CourseCategory", "Notification", "Sub", "Media", "User", "Comment", "Post", "PostReview"]) {
     app.use("/", new controllers[`${name}Controller`]()._router);
   }
   app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));

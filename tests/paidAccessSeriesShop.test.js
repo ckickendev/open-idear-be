@@ -12,7 +12,7 @@ const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 
 const { User, Course, Enrollment, Payment, Series, ShopCategory, ShopProduct } = require("../models");
-const { paymentService, postService } = require("../services");
+const { paymentService, postService, postReviewService } = require("../services");
 const controllers = require("../controllers");
 
 const id = () => new mongoose.Types.ObjectId();
@@ -141,7 +141,7 @@ test("Publishing cannot add a post to someone else's series", async () => {
   let linked = false;
   let published = 0;
   postService.getPostById = async () => ({ _id: postId, author: author._id });
-  postService.publicPost = async () => (published++, {});
+  postReviewService.submit = async () => (published++, {});
   Series.exists = async () => (linked ? { _id: seriesId } : null);
   Series.findById = async () => ({ _id: seriesId, user: member._id });
   const publish = async (user, series) =>
@@ -149,7 +149,7 @@ test("Publishing cannot add a post to someone else's series", async () => {
 
   assert.equal(await publish(other, seriesId), 403);
   assert.equal(await publish(other, "bad"), 400);
-  assert.equal(published, 0, "a refused post is not published");
+  assert.equal(published, 0, "a refused post is not sent for review");
   assert.equal(await publish(other, ""), 200, "no series chosen");
   linked = true;
   assert.equal(await publish(other, seriesId), 200, "already in the series");

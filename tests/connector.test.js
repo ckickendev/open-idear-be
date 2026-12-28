@@ -9,8 +9,9 @@ process.env.ROOT_FRONTEND = "http://localhost:3000";
 const assert = require("assert");
 const express = require("express");
 const mongoose = require("mongoose");
-const { ConnectorKey, User, Post, PostTranslation } = require("../models");
-const { connectorKeyService, postService } = require("../services");
+const { Category, ConnectorKey, User, Post, PostTranslation } = require("../models");
+const { connectorKeyService, postReviewService, postService } = require("../services");
+const { imageImportService } = require("../services/imageImport.service");
 const ConnectorController = require("../controllers/connector.controller");
 
 const userId = new mongoose.Types.ObjectId();
@@ -83,8 +84,10 @@ async function main() {
     console.log("✓ key authentication");
 
     const tools = (await rpc(key, "tools/list", {})).body.result.tools.map((t) => t.name).sort();
-    assert.deepStrictEqual(tools, ["create_draft", "get_article", "search_articles", "update_draft"]);
-    console.log("✓ exposes only the four draft tools");
+    assert.deepStrictEqual(tools, [
+      "create_draft", "get_article", "import_image", "list_categories", "search_articles", "search_images", "submit_for_review", "update_draft",
+    ]);
+    console.log("✓ exposes no tool that publishes or deletes");
 
     translation = resetTranslation();
     const created = await call(key, "create_draft", {
@@ -118,6 +121,54 @@ async function main() {
     assert(!(await call(key, "update_draft", edit)).isError);
     assert.deepStrictEqual(saved, { title: "New" });
     console.log("✓ update_draft refuses stale, foreign and published articles");
+
+    const stored = "https://res.cloudinary.com/demo/image/upload/a.jpg";
+    let imported = stored;
+    imageImportService.importFromExternalUrl = async (input) => {
+      assert.strictEqual(input.userId, String(userId));
+      return { url: imported };
+    };
+    const picture = { url: "https://upload.wikimedia.org/a.jpg", author: "Shinji", attribution_url: "https://commons.wikimedia.org/a" };
+    assert.deepStrictEqual(JSON.parse((await call(key, "import_image", picture)).content[0].text), { url: stored });
+    assert((await call(key, "import_image", { url: "https://example.com/a.jpg" })).isError, "unknown hosts are refused");
+    imported = picture.url;
+    assert((await call(key, "import_image", picture)).isError, "a failed copy must not return the outside link");
+    console.log("✓ import_image only returns our own copy");
+
+    const categoryId = String(new mongoose.Types.ObjectId());
+    let submitted = null;
+    Category.exists = async ({ _id }) => (String(_id) === categoryId ? { _id } : null);
+    postReviewService.submit = async (...args) => { submitted = args; };
+    const finished = { id: String(postId), last_updated: updatedAt.toISOString(), category_id: categoryId };
+    const notSubmitted = async (args, pattern) => {
+      const result = await call(key, "submit_for_review", args);
+      assert(result.isError && pattern.test(result.content[0].text), JSON.stringify(result));
+      assert.strictEqual(submitted, null, "nothing may be submitted");
+    };
+    await notSubmitted({ ...finished, last_updated: "2025-01-01T00:00:00.000Z" }, /changed after you read it/);
+    await notSubmitted({ ...finished, id: String(new mongoose.Types.ObjectId()) }, /no draft/);
+    await notSubmitted({ ...finished, category_id: String(new mongoose.Types.ObjectId()) }, /no category/);
+    await notSubmitted({ ...finished, cover: { url: picture.url } }, /import_image/);
+    translation = { ...resetTranslation(), published: true };
+    await notSubmitted(finished, /published/);
+    translation = resetTranslation();
+    const sent = await call(key, "submit_for_review", {
+      ...finished,
+      cover: { url: stored, author: "Shinji", license: "CC BY 2.0", attribution_url: picture.attribution_url },
+    });
+    assert(!sent.isError, JSON.stringify(sent));
+    assert.strictEqual(JSON.parse(sent.content[0].text).status, "waiting_for_review");
+    assert.deepStrictEqual(submitted, [
+      String(postId),
+      {
+        category: categoryId,
+        image: { url: stored, author: "Shinji", license: "CC BY 2.0", attributionUrl: picture.attribution_url },
+      },
+      "en",
+      submitted[3],
+    ]);
+    assert.strictEqual(String(submitted[3]), String(userId));
+    console.log("✓ submit_for_review only sends the author's own finished draft");
 
     await connectorKeyService.revokeKey(userId);
     assert.strictEqual((await rpc(key, "tools/list", {})).status, 401);

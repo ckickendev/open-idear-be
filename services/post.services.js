@@ -1,6 +1,6 @@
 const { default: mongoose } = require("mongoose");
 const { Service } = require("../core");
-const { Post, Like, Series, Category, Tag, Course, PostTranslation, PostDraft, Comment, ArticleVersion, CollectionItem, Media } = require("../models");
+const { Post, Like, Series, Category, Tag, Course, PostTranslation, PostDraft, PostReview, Comment, ArticleVersion, CollectionItem, Media } = require("../models");
 const { NotFoundException, BadRequestException, ServerException, HttpException } = require("../exceptions");
 const { default: slugify } = require("slugify");
 const { ContentStructureService } = require("../ai/content/contentStructure.service");
@@ -1051,8 +1051,23 @@ class PostService extends Service {
         };
     }
 
+    /** Throws unless the article has everything a public article needs. */
+    assertPublishable(source, category) {
+        if (!String(source.title || "").trim()) {
+            throw new BadRequestException("A title is required to publish");
+        }
+        if (!hasReadableContent(source)) {
+            throw new BadRequestException("An article without content cannot be published");
+        }
+        if (!category) {
+            throw new BadRequestException("A category is required to publish");
+        }
+    }
+
     /** Drops the unpublished edits of a language version. The live article does not change. */
     async discardDraft(postId, locale = "en") {
+        // There is nothing left to review
+        await PostReview.deleteOne({ _id: postDrafts.draftId(postId, locale) });
         await PostDraft.deleteOne({ _id: postDrafts.draftId(postId, locale) });
     }
 
@@ -1330,7 +1345,15 @@ class PostService extends Service {
                 published: isPub,
             }, { returnDocument: "after" });
         }
-        if (!isPub) await this.mergeDraftsOfPrivateVersions(postId);
+        if (!isPub) {
+            await this.mergeDraftsOfPrivateVersions(postId);
+            // Someone wants it private, so a waiting request must not make it public again
+            const locales = scope.locale ? [scope.locale] : postDrafts.LOCALES;
+            await PostReview.deleteMany({
+                _id: { $in: locales.map((item) => postDrafts.draftId(postId, item)) },
+                status: "pending",
+            });
+        }
         memoryCache.invalidate('hot_posts_');
         memoryCache.invalidate('hot_posts_en');
         memoryCache.invalidate('hot_posts_vi');
@@ -1387,6 +1410,7 @@ class PostService extends Service {
         return media?.url !== url;
     }
 
+    /** Makes an article public at once. Only an admin's approval may call this (`postReview.services.js`). */
     async publicPost(postId, publicInfo, locale = "en") {
         const validLocale = ["en", "vi"].includes(locale) ? locale : "en";
         try {
@@ -1406,18 +1430,10 @@ class PostService extends Service {
             if (!source) {
                 throw new BadRequestException("Save this language version before publishing it");
             }
-            if (!String(source.title || "").trim()) {
-                throw new BadRequestException("A title is required to publish");
-            }
-            if (!hasReadableContent(source)) {
-                throw new BadRequestException("An article without content cannot be published");
-            }
             const category = publicInfo.category !== undefined
                 ? await this.resolveCategoryId(publicInfo.category)
                 : changes.category !== undefined ? changes.category : existingPost.category;
-            if (!category) {
-                throw new BadRequestException("A category is required to publish");
-            }
+            this.assertPublishable(source, category);
 
             if (publicInfo.series) {
                 const series = await Series.findById(publicInfo.series);
@@ -2259,6 +2275,7 @@ class PostService extends Service {
             Like.deleteMany({ post: postId }),
             PostTranslation.deleteMany({ postId: postId }),
             postDrafts.deleteDrafts([postId]),
+            PostReview.deleteMany({ postId }),
         ];
 
         if (Comment) deletePromises.push(Comment.deleteMany({ post: postId }));
@@ -2281,6 +2298,7 @@ class PostService extends Service {
             Like.deleteMany({ post: { $in: postIds } }),
             PostTranslation.deleteMany({ postId: { $in: postIds } }),
             postDrafts.deleteDrafts(postIds),
+            PostReview.deleteMany({ postId: { $in: postIds } }),
         ];
 
         if (Comment) deletePromises.push(Comment.deleteMany({ post: { $in: postIds } }));

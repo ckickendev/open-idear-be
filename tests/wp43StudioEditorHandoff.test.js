@@ -28,6 +28,7 @@ const {
   Post,
   PostTranslation,
   PostDraft,
+  PostReview,
   ArticleVersion,
   Category,
   Tag,
@@ -465,6 +466,7 @@ async function runTests() {
       stub(postService, "getPublicPostById", async () => ({ ...samplePost }));
       stub(postService, "getPostBySlug", async () => ({ ...samplePost }));
       stub(postService, "getPostToEdit", async () => ({ ...samplePost }));
+      stub(PostReview, "findById", () => makeQuery(null));
 
       const pubRes = await callHandler(controller.getPostByID, {
         params: { id: postId.toString() },

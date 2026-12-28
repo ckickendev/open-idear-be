@@ -9,6 +9,7 @@ const subService = require("./sub.services");
 const seriesService = require("./series.services");
 const tagService = require("./tag.services");
 const notificationService = require("./notification.services");
+const postReviewService = require("./postReview.services");
 const courseService = require("./course.services");
 const topicService = require("./topic.services");
 const cartService = require("./cart.services");
@@ -58,6 +59,7 @@ module.exports = {
   seriesService,
   tagService,
   notificationService,
+  postReviewService,
   courseService,
   topicService,
   cartService,

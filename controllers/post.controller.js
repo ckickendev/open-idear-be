@@ -1,6 +1,6 @@
 const express = require("express");
 const { Controller } = require("../core");
-const { postService, seriesService, userService } = require("../services");
+const { postService, postReviewService, seriesService, userService } = require("../services");
 const { AuthMiddleware, LoginMiddleware, AdminMiddleware, isAdminUser } = require("../middlewares/auth.middleware");
 
 function hasPostOwnershipOrAdmin(post, userInfo) {
@@ -44,7 +44,8 @@ class PostController extends Controller {
         }
         const { status, page = 1, limit = 20 } = req.query;
         const posts = await postService.getAll(status, parseInt(page), parseInt(limit));
-        res.status(200).json({ posts });
+        const reviews = await postReviewService.getStates(posts.map((post) => post._id));
+        res.status(200).json({ posts: posts.map((post) => ({ ...post, reviews: reviews.get(String(post._id)) || [] })) });
     });
 
     getPostToEdit = asyncHandler(async (req, res) => {
@@ -63,7 +64,8 @@ class PostController extends Controller {
             return res.status(403).json({ message: "You are not the author of this post" });
         }
 
-        res.status(200).json({ post });
+        const review = post.isNewTranslation ? null : await postReviewService.getState(postId, post.activeLocale);
+        res.status(200).json({ post: { ...post, review } });
     });
 
     getPostByID = asyncHandler(async (req, res) => {
@@ -147,8 +149,16 @@ class PostController extends Controller {
         const targetUserId = requestedProfileId || authUserId;
         const locale = extractLocale(req) || "en";
         const posts = await postService.getPostByUser(targetUserId, locale);
+        const reviews = await postReviewService.getStates(posts.map((post) => post._id));
 
-        res.status(200).json({ posts });
+        res.status(200).json({
+            posts: posts.map((post) => {
+                const states = reviews.get(String(post._id)) || [];
+                // A post without this language shows the state of the one it has
+                const state = states.find((item) => item.locale === locale) || (post.locale ? null : states[0]);
+                return { ...post, reviewStatus: state?.status || null };
+            }),
+        });
     });
 
     getPostByAuthorId = asyncHandler(async (req, res) => {
@@ -357,6 +367,7 @@ class PostController extends Controller {
         res.status(200).json({ message: "Post permanently deleted successfully" });
     });
 
+    /** The author has finished. The article waits for an admin: see `postReview.controller.js`. */
     public = asyncHandler(async (req, res) => {
         if (!req.userInfo?._id) {
             return res.status(401).json({ message: "Unauthorized" });
@@ -378,11 +389,36 @@ class PostController extends Controller {
             await seriesService.assertCanAddPost(publicInfo.series, publicInfo.postId, req.userInfo);
         }
 
-        const updatedPost = await postService.publicPost(publicInfo.postId, publicInfo, locale);
-
-        const publicPath = locale === "vi" ? `/vi/post/${post.slug}` : `/post/${post.slug}`;
-        res.status(200).json({ message: "Post published successfully", post: updatedPost, publicPath });
+        const review = await postReviewService.submit(publicInfo.postId, publicInfo, locale, req.userInfo._id);
+        res.status(200).json({
+            message: review ? "Article sent for review" : "The live article has no changes to review",
+            review,
+        });
     });
+
+    withdrawReview = asyncHandler(async (req, res) => {
+        const { postId } = req.body || {};
+        if (!postId) {
+            return res.status(400).json({ message: "postId is required" });
+        }
+        const locale = extractLocale(req) || "en";
+        const post = await postService.getPostById(postId, locale);
+        if (!post) return res.status(404).json({ message: "Post not found" });
+
+        const access = hasPostOwnershipOrAdmin(post, req.userInfo);
+        if (!access.authorized) {
+            return res.status(403).json({ message: "You are not the author of this post" });
+        }
+        await postReviewService.withdraw(post._id, locale);
+        res.status(200).json({ message: "Article taken back from review" });
+    });
+
+    /** These routes can only hide an article. It becomes public when an admin approves it. */
+    refuseDirectPublish = (res) =>
+        res.status(409).json({
+            code: "REVIEW_REQUIRED",
+            message: "An article becomes public only after an admin approves it",
+        });
 
     changePublicManager = asyncHandler(async (req, res) => {
         const { id, locale: queryLocale } = req.query;
@@ -406,6 +442,7 @@ class PostController extends Controller {
 
         if (post.published === published)
             return res.status(400).json({ message: "Post already has this status" });
+        if (published) return this.refuseDirectPublish(res);
         const updatedPost = await postService.updateStatusPost(id, published, targetLocale);
         res.status(200).json({ message: "Post status updated successfully", post: updatedPost });
     });
@@ -495,6 +532,7 @@ class PostController extends Controller {
             typeof req.body?.published === "boolean"
                 ? req.body.published
                 : !post.published;
+        if (nextPublished) return this.refuseDirectPublish(res);
         const updatedPost = await postService.updateStatusPost(id, nextPublished);
         res.status(200).json({ message: "Post status updated successfully", post: updatedPost });
     });
@@ -567,6 +605,7 @@ class PostController extends Controller {
         this._router.post(`${this._rootPath}/deleteForever`, AuthMiddleware, revalidateOnSuccess("post"), this.deletePostForever);
         this._router.post(`${this._rootPath}/cleanTrash`, AdminMiddleware, this.cleanTrash);
         this._router.post(`${this._rootPath}/public`, AuthMiddleware, revalidateOnSuccess("post"), this.public);
+        this._router.post(`${this._rootPath}/withdrawReview`, AuthMiddleware, this.withdrawReview);
         this._router.patch(`${this._rootPath}/changePublicManager`, AuthMiddleware, revalidateOnSuccess("post"), this.changePublicManager);
         this._router.patch(`${this._rootPath}/update`, AuthMiddleware, this.update); // Changes nothing public, so no page refresh
         this._router.post(`${this._rootPath}/discardDraft`, AuthMiddleware, this.discardDraft);

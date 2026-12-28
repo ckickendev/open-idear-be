@@ -3,6 +3,7 @@ const CategoryController = require("./category.controller");
 const CommentController = require("./comment.controller");
 const LikeController = require("./like.controller");
 const PostController = require("./post.controller");
+const PostReviewController = require("./postReview.controller");
 const MediaController = require("./media.controller");
 const NotificationController = require("./notification.controller");
 const SeriesController = require("./series.controller");
@@ -51,6 +52,7 @@ module.exports = {
   CommentController,
   LikeController,
   PostController,
+  PostReviewController,
   MediaController,
   NotificationController,
   SeriesController,

@@ -429,6 +429,11 @@ class ArticleVersionService {
       ? options.locale
       : post.defaultLocale || "en";
 
+    // This writes to the article itself, and readers may only see what an admin approved
+    if (post.published) {
+      throw new ConflictException("Edit a published article in the editor, so that the change can be reviewed");
+    }
+
     // Ensure baseline version exists
     const baseline = await this.ensureInitialVersion(post, targetLocale);
 

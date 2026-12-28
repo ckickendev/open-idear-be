@@ -9,7 +9,7 @@
  *  3. SearchPostTool escapes regex metacharacters (ReDoS prevention).
  *  4. SearchPostTool validates/normalizes and rejects empty, non-string, and oversized queries.
  *  5. SearchPostTool enforces limit bounds (default 10, max 25, invalid rejected).
- *  6. PostController.changePublicManager & restorePost allow post author (200).
+ *  6. The post author can hide and restore (200), but not publish without a review (409).
  *  7. Non-owner cannot call changePublicManager (403), even with spoofed userId/authorId.
  *  8. Non-owner cannot call restorePost (403), even with spoofed userId/authorId.
  *  9. Authorized admin (role: 1 / "1" / "admin") can call changePublicManager & restorePost (200).
@@ -322,16 +322,19 @@ async function run() {
     });
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
-    await test("6. Author (owner) can change publication status and restore own post (200)", async () => {
-      currentPostPublished = false;
-      const pubRes = await httpRequest(
+    await test("6. Author (owner) can hide and restore own post (200), but not publish it without a review (409)", async () => {
+      const setPublished = (published) => httpRequest(
         "PATCH",
         `${baseUrl}/post/changePublicManager?id=${ownerPostId.toString()}`,
-        { published: true },
+        { published },
         { Authorization: `Bearer ${tokenOwner}` }
       );
-      assert.strictEqual(pubRes.statusCode, 200);
-      assert.strictEqual(pubRes.json.post.published, true);
+      currentPostPublished = true;
+      const hideRes = await setPublished(false);
+      assert.strictEqual(hideRes.statusCode, 200);
+      assert.strictEqual(hideRes.json.post.published, false);
+      assert.strictEqual((await setPublished(true)).statusCode, 409);
+      assert.strictEqual(currentPostPublished, false);
 
       const resRes = await httpRequest(
         "POST",
